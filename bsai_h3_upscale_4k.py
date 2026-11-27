@@ -2874,27 +2874,38 @@ def _auto_route(images, prefer="Quality", scale=4.0, user_face='Off',
             if any(f.endswith((".safetensors", ".ckpt", ".pth")) for f in files):
                 has_vosr = True
                 break
+    relay_ok = False
+    try:
+        _relay_pool = _relay_scan_weights()
+        relay_ok = any(_relay_pool["wan"].get(s) and _relay_pool["flash"].get(s) for s in (2, 4))
+    except Exception:
+        relay_ok = False
     anime = None
     for f in ("RealESRGAN_x4plus_anime_6B.pth", "realesr-animevideov3.pth"):
         if has("upscale_models", f):
             anime = f
             break
-    # ---- 内容探测：人脸（抽样最多 3 帧，任何异常静默降级为“非人脸”）----
+    # ---- 内容探测：人脸（仅 Portrait 档需要；其余档位不加载 YOLO/onnx 探测，
+    # 避免在部分显卡上人脸推理卡死、阻塞引擎选择。非 Portrait 档 face_found 恒为 False）----
     face_found = False
-    try:
-        det, _ = _face_models("GFPGANv1.4")
-        probe = images[:: max(1, images.shape[0] // 3)][:3]
-        fr = (probe.clamp(0, 1).numpy() * 255.0).astype(np.uint8)
-        res = det.predict([fr[i] for i in range(len(fr))], conf=0.25, imgsz=1280, verbose=False)
-        face_found = any(r.boxes is not None and len(r.boxes) for r in res)
-    except Exception as e:
-        print(f"[BSAI-H3] auto-route face probe skipped ({e})")
+    if prefer == "Portrait":
+        try:
+            det, _ = _face_models("GFPGANv1.4")
+            probe = images[:: max(1, images.shape[0] // 3)][:3]
+            fr = (probe.clamp(0, 1).numpy() * 255.0).astype(np.uint8)
+            res = det.predict([fr[i] for i in range(len(fr))], conf=0.25, imgsz=1280, verbose=False)
+            face_found = any(r.boxes is not None and len(r.boxes) for r in res)
+        except Exception as e:
+            print(f"[BSAI-H3] auto-route face probe skipped ({e})")
     notes.append("content: " + ("face" if face_found else "no-face") +
                  f", input {int(W)}x{int(H)} ({'HD/UHD' if in_short >= 720 else 'SD'})")
     # ---- 偏好 → 引擎 ----
     over = {}
     if prefer == "Quality":
-        if has_seed_fp8 and cuda:
+        if relay_ok and cuda:
+            engine = "RelayVSR (one-step Wan VSR)"
+            notes.append("engine: RelayVSR one-step Wan VSR (quality priority)")
+        elif has_seed_fp8 and cuda:
             engine = "SeedVR2 7B (diffusion video SR)"
             notes.append("engine: SeedVR2 fp8 (diffusion, best quality)")
         elif int8_name and cuda:

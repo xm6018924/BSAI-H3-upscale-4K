@@ -2177,6 +2177,43 @@ def _relayvsr_upscale(frames, scale, weights="Auto (by scale)", detail=1.0):
     return out
 
 
+def _recavsr_engine():
+    """Lazy-load the bundled ReCaVSR vendor adapter and return its engine module.
+
+    The module exposes ``model_files()`` / ``default_model()`` / ``upscale_images(...)``,
+    matching ``tools/self_test_recavsr.py``. Loaded lazily so the plugin still imports
+    cleanly when the ReCaVSR vendor or weights are absent.
+    """
+    import importlib
+    vendor_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "recavsr_vendor")
+    _load_plugin_package(vendor_dir, "_bsai_recavsr")
+    return importlib.import_module("_bsai_recavsr.engine")
+
+
+def _recavsr_upscale(frames, scale, model_file=None, color_fix="none", seed=42,
+                     kernels="fast", kv_offload=False):
+    """ReCaVSR one-step streaming Wan2.2 VSR over an IMAGE batch (pixel in, pixel out).
+
+    frames     : IMAGE [B,H,W,3] float32 0..1
+    scale      : target scale (model trained for 4; 2 / 1.5 also documented)
+    model_file : transformer file name in models/recavsr; empty/None = auto (int8 ConvRot first)
+    color_fix  : none / adain / wavelet (match output colours to the input)
+    kernels    : fast (CUDA fused) / exact (reference path)
+    kv_offload : keep rolling attention history in RAM to save VRAM
+    returns    : IMAGE [B,H*scale,W*scale,3] 0..1; our temporal/detail/face post-processing stacks on top.
+    """
+    if frames is None or frames.shape[0] < 1:
+        raise ValueError("ReCaVSR input is empty")
+    eng = _recavsr_engine()
+    out = eng.upscale_images(
+        frames, scale=float(scale), model_file=model_file or None,
+        color_fix=color_fix, seed=int(seed), kernels=kernels, kv_offload=bool(kv_offload),
+    )
+    if out.is_cuda:
+        out = out.cpu()
+    return out.float().clamp(0, 1)
+
+
 def _rtx_upscale(frames, scale, quality="Ultra"):
     """NVIDIA RTX Video Super Resolution (nvidia-vfx, no model files).
     直接内联 nvvfx 调用，不再依赖 ComfyUI-Yuan-Tool 插件。"""
@@ -3068,6 +3105,7 @@ class BSAI_H3_Upscale4K:
         "Auto Route (content-based)": "auto",
         "FlashVSR-v1.1 (diffusion video SR)": "flashvsr",
         "RelayVSR (one-step Wan VSR)": "relayvsr",
+        "ReCaVSR 2.0 (streaming Wan2.2 VSR)": "recavsr",
         "SeedVR2 7B (diffusion video SR)": "seedvr2",
         "SeedVR2 7B INT8 (native ComfyUI)": "seedvr2_int8",
         "NVIDIA RTX Video Super Res": "rtx",
@@ -3211,6 +3249,13 @@ class BSAI_H3_Upscale4K:
                 # detail : Flash 解码器细节强度，1.0 = 完整模型输出（对标官方 VSR Decode）。
                 "relay_weights": (["Auto (by scale)", "x2 (LightX2V)", "x4"], {"default": "Auto (by scale)"}),
                 "relay_detail": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01}),
+                # ReCaVSR 专属参数（仅当 model_name 选择 ReCaVSR 时生效）：
+                # color_fix: 色彩对齐输入（none / adain / wavelet）；
+                # kernels  : fast=CUDA 融合核（需 CUDA，否则自动退回 exact）；
+                # kv_offload: 显存紧张时把滚动注意力历史放到 RAM。
+                "recav_color_fix": (["none", "adain", "wavelet"], {"default": "none"}),
+                "recav_kernels": (["fast", "exact"], {"default": "fast"}),
+                "recav_kv_offload": ("BOOLEAN", {"default": False}),
             },
         }
 
@@ -3341,6 +3386,19 @@ class BSAI_H3_Upscale4K:
             relay_detail = g("relay_detail", 1.0)
             out = _relayvsr_upscale(
                 images, float(scale), weights=relay_weights, detail=float(relay_detail),
+            )
+            eff_scale = float(out.shape[1] / float(images.shape[1]))
+            temporal_strength = 0.0
+            lr_np = None
+        elif _engine == "recavsr":
+            # --- ReCaVSR 2.0 流式 Wan2.2 VSR（厂商 vendor 适配器，IMAGE 批次进出）---
+            # 引擎自带时序一致性与逐块流式解码，本插件光流时序 pass 跳过；
+            # detail / softness / face_restore 仍可叠加微调。
+            out = _recavsr_upscale(
+                images, float(scale),
+                color_fix=g("recav_color_fix", "none"),
+                seed=42, kernels=g("recav_kernels", "fast"),
+                kv_offload=bool(g("recav_kv_offload", False)),
             )
             eff_scale = float(out.shape[1] / float(images.shape[1]))
             temporal_strength = 0.0

@@ -147,7 +147,7 @@ def upscale_images(images, scale=4.0, model_file=None, color_fix="none", seed=42
         raise RuntimeError("ReCaVSR weights missing: put transformer*.safetensors, prompt.safetensors and "
                            f"flashdecoder.safetensors into {model_dir()}")
     color_fix = "none" if color_fix not in ("none", "adain", "wavelet") else color_fix
-    kernels = "exact" if kernels not in ("fast", "exact") else kernels
+    kernels = "fast" if kernels not in ("fast", "exact") else kernels
     frames = images.clamp(0, 1).mul(255).round().to(torch.uint8).cpu().numpy()
     total, in_h, in_w = int(frames.shape[0]), int(frames.shape[1]), int(frames.shape[2])
     size = scaled_size(in_h, in_w, float(scale))

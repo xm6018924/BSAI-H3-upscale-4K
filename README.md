@@ -389,6 +389,7 @@ The search area is now derived from the live install path: sibling ComfyUI packs
 - **修法**：把循环上界、行数、窗口上下界全部改在 host 端算成普通 int，作为 `constexpr` 形参传给 kernel（`STEPS` / `ROWS` / `H_LO` / `H_HI` / `W_LO` / `W_HI`），kernel 内改用 `tl.range(0, STEPS)`；同时把窗口偏移和 patch 原点统一成参考实现的 `-wh // 2` 语义（奇数窗口下 Python 取整会让窗口不对称，原 kernel 用的是对称窗口，两者在奇数窗口下结果不一致）。
 - **验证**：kernel 与 torch 参考路径逐元素对齐（fp16，最大差 <1.2e-4，覆盖 window 5/11/24、group_size 1/4、单帧/多帧缓存）；引擎级自检 `tools/self_test_recavsr.py` 在 5090 上 `--kernels exact` 290.7s（8 帧 144×256 → 576×1024）、`--kernels fast` 40.5s，两次帧间差 0.222 / 0.222（两路结果一致），均 PASS。
 - **性能提示**：`exact` 是上游参考核对用的保守 kernel，实测比 `fast`（comfy-kitchen 融合窗口注意力）慢 7 倍左右；只跑 1 组帧（`group_size == 1`）时建议选 `fast`。
+- **默认值改为 fast（v2.12.4）**：节点输入 `recav_kernels` / `kand_kernels` 以及 `recavsr_vendor` 内部（engine / session / flashdecoder / attention）的 kernel 默认值统一为 `fast`；`exact` 仍可在节点下拉手选，CPU 上没有 CUDA 时会自动回退 `exact`。
 
 ### v2.12.2 — KandinskySR 运行时内置化：彻底去掉外部节点包依赖
 - **移植方式**：把上游 `PedroMarinhoDev/ComfyUI-KandinskySR` 的 `kandinsky_sr` 运行时代码整包内置到本插件的 `kandinsky_sr_vendor/`（`image/`、`video/`、`kernels/` 共 46 个 py 文件，约 455 KB），随插件一起分发；同时保留上游 `LICENSE-MIT`、`LICENSE`、`NOTICE` 与原始 README，MIT 归属完整。

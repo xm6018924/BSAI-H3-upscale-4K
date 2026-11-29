@@ -89,7 +89,7 @@ if triton is not None:
 TILES = {"exact": (4, 16), "fast": (4, 8)}  # query tile (rows, columns): the reference's, and -48% measured on the RTX 3090
 
 
-def local_attention(query, key, value, height, width, window, group_size, temporal_window, kernels="exact"):
+def local_attention(query, key, value, height, width, window, group_size, temporal_window, kernels="fast"):
     """Spatially windowed grouped-query attention, [B, heads, tokens, 64] in; the queries are the last
     `group_size` planes of the keys."""
     n = height * width
@@ -259,7 +259,7 @@ class FlashDecoder(nn.Module):
         grouped = features.reshape(b, -1, 4, height, width, channels).permute(0, 1, 3, 4, 2, 5).reshape(b, -1, 4 * channels)
         return self.lr_early_projection(grouped), self.lr_late_projection(features.reshape(b, -1, channels))
 
-    def forward(self, latent, state, lr, dtype, kernels="exact"):
+    def forward(self, latent, state, lr, dtype, kernels="fast"):
         """Decode one raw latent frame [B, 48, h, w] with its LQ frames [B, 3, 1 or 4, 16h, 16w] in [-1, 1].
         The first latent frame gives one RGB frame, every later one gives four."""
         b, _, height, width = latent.shape

@@ -64,7 +64,7 @@ class VideoStream:
     """The transformer's state for one video: conditioning, rolling RoPE, routed KV history, LQ convolution
     history, the recycled latents and the noise generator. One per video and geometry."""
 
-    def __init__(self, model, prompt, height, width, seed, device, kernels="exact", kv_storage=None, window=WINDOW):
+    def __init__(self, model, prompt, height, width, seed, device, kernels="fast", kv_storage=None, window=WINDOW):
         self.model, self.height, self.width, self.window, self.kernels = model, height, width, window, kernels
         self.device, self.dtype = device, model.dtype
         self.conditioning = Conditioning(model, prompt.to(device=device, dtype=model.dtype), kernels)
@@ -92,7 +92,7 @@ class VideoStream:
 class DecoderStream:
     """The FlashDecoder's state for one video; decodes a block of latents frame by frame."""
 
-    def __init__(self, decoder, latent_format, device, dtype, kernels="exact"):
+    def __init__(self, decoder, latent_format, device, dtype, kernels="fast"):
         self.decoder, self.dtype, self.kernels = decoder, dtype, kernels
         self.state = decoder.new_state()
         self.mean = latent_format.latents_mean.to(device=device, dtype=dtype)

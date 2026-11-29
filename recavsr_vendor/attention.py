@@ -114,7 +114,7 @@ if triton is not None:
 TILES = {"exact": (4, 8, 2, 4), "fast": (8, 8, 2, 8)}
 
 
-def windowed_attention(q, ck, cv, pk, pv, slots, past_positions, query_positions, cos, sin, height, width, window_h, window_w, kernels="exact"):
+def windowed_attention(q, ck, cv, pk, pv, slots, past_positions, query_positions, cos, sin, height, width, window_h, window_w, kernels="fast"):
     """Spatially windowed attention over the current planes and the routed history, [B, tokens, heads, dim] in."""
     frames = q.shape[1] // (height * width)
     wh, ww = min(height, window_h), min(width, window_w)
@@ -131,7 +131,7 @@ def windowed_attention(q, ck, cv, pk, pv, slots, past_positions, query_positions
     return out
 
 
-def full_attention(q, ck, cv, pk, pv, slots, past_positions, query_positions, cos, sin, height, width, window_h, window_w, kernels="exact"):
+def full_attention(q, ck, cv, pk, pv, slots, past_positions, query_positions, cos, sin, height, width, window_h, window_w, kernels="fast"):
     """Full-grid attention with the router's plane visibility, for grids the window covers."""
     span = height * width
     if slots.numel():

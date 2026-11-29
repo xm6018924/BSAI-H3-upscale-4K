@@ -46,12 +46,122 @@ One-click upscale of H3 720P videos / low-res images to 4K, with **Real-ESRGAN /
 - **Auto-Routing**: one-click engine selection by content/input (Quality→SeedVR2 fp8 / Speed / Portrait / Anime / UHD presets + face/resolution auto-detect), inspired by HitPaw VikPea's model selector
 - **Pixel-domain**: Real-ESRGAN family (x4plus / anime / general) + optical-flow temporal enhancement + batch frames
 - **Diffusion video**: FlashVSR-v1.1 / SeedVR2 7B (fp8 numz path + **INT8 ComfyUI-native path** dual engines)
+- **RelayVSR**: one-step distilled Wan VSR (Wan keyframe trunk + Flash per-frame decoder, ComfyUI-native `comfy.ldm.wan.model_vsr`, no external node pack)
+- **ReCaVSR 2.0**: streaming Wan2.2 VSR (rolling KV history, INT8 or bf16 transformer + flash decoder, optional KV offload)
 - **KandinskySR 2.0**: KandinskySR 2.0 auto image/video —— 1 帧走 ImageSR 2.0（1 步，FLUX VAE），多帧走 Kandinsky 6.0 Video SR 2.0（2 步蒸馏 π-Flow，KVAE + x2/x4 潜空间放大器，原生 2/2.25/4x，分窗 + 交叉淡化时序一致 VSR），运行时复用 `ComfyUI-KandinskySR`
 - **Hardware**: NVIDIA RTX Video Super Res / DLSS 5 neural rendering
 - **Generative**: VOSR 2.0 (CVPR 2026, blur→clear, best for poster text restoration) + engine combos (VOSR+DLSS5 perfect, VOSR+RTX for video)
 - **Face restore**: GFPGAN / CodeFormer (YOLOv8-Face detection)
 - **Latent**: H3 Latent 3D Upscaler
 - **Topaz**: commercial engine integration
+
+## 新一代三大视频超分引擎 / RelayVSR · ReCaVSR 2.0 · KandinskySR 2.0
+
+### English
+
+#### 1. Model directories (all relative to `ComfyUI/models/`; ComfyUI scans these recursively)
+
+**RelayVSR** — no external node pack needed (native `comfy.ldm.wan.model_vsr` path)
+
+| Path | Size | Role |
+|---|---|---|
+| `diffusion_models/RelayVSR/relayvsr_x2_lightx2v_int8_convrot.safetensors` | ~4.9 GB | x2 Wan trunk (`relayvsr-wan-x2-v1`) |
+| `diffusion_models/RelayVSR/relayvsr_x4_int8_convrot.safetensors` | ~4.9 GB | x4 Wan trunk (`refvsr-wan-v1`) |
+| `vae/"relayvsr VAE"/relayvsr_flash_vae_x2_fp32.safetensors` | ~122 MB | x2 Flash per-frame decoder (`relayvsr-flash-x2-v1`) |
+| `vae/"relayvsr VAE"/relayvsr_flash_vae_x4_fp32.safetensors` | ~122 MB | x4 Flash decoder (`refvsr-flash-v1`) |
+
+Only one scale is needed at a time (`relay_weights = Auto (by scale)`), but keeping both x2 and x4 lets the node pick per run.
+
+**ReCaVSR 2.0** — vendored adapter, no external node pack needed
+
+| Path | Size | Role |
+|---|---|---|
+| `recavsr/transformer_int8_convrot.safetensors` | ~6.0 GB | INT8 streaming Wan2.2 transformer (preferred) |
+| `recavsr/transformer.safetensors` | ~10.1 GB | bf16 transformer (higher precision, more VRAM) |
+| `recavsr/flashdecoder.safetensors` | ~218 MB | Flash decoder (all frames back to pixels) |
+| `recavsr/prompt.safetensors` | ~4 MB | fixed text conditioning consumed by the pipeline |
+
+`model_file` is empty by default = auto (INT8 ConvRot first, bf16 fallback).
+
+**KandinskySR 2.0** — runs on the third-party `ComfyUI-KandinskySR` pack (`custom_nodes/ComfyUI-KandinskySR/`, no pip deps)
+
+| Path | Size | Role |
+|---|---|---|
+| `diffusion_models/kandinsky-sr/kandinsky_image_sr_2.0_int8_convrot.safetensors` | 4.78 GiB | ImageSR 2.0 (1-step, image route) |
+| `diffusion_models/kandinsky-sr/kandinsky6_vsr_2.0_distilled2steps_int8_convrot.safetensors` | 1.82 GiB | VideoSR 2.0 (2-step distilled, video route) |
+| `vae/kandinsky-sr/kandinsky_kvae_3d_2.0_t4s16_bf16.safetensors` | 3.24 GiB | 3D KVAE for the video route |
+| `latent_upscale_models/kandinsky-sr/kandinsky6_sr_latent_upscaler_x2_bf16.safetensors` | 1.42 GiB | x2 latent upscaler |
+| `latent_upscale_models/kandinsky-sr/kandinsky6_sr_latent_upscaler_x4_bf16.safetensors` | 2.69 GiB | x4 latent upscaler (**required even for 2x** — the pack validates both paths) |
+| `vae/ae.safetensors` | ~320 MB | FLUX.1 VAE used by the image route |
+
+Weights repo: `https://huggingface.co/PedroMarinhoDev/Kandinsky-SR-ComfyUI` (mirror `https://hf-mirror.com`). INT8 files can be swapped for the same-family BF16 ones by editing the `_KAND_*_FILE` constants.
+
+#### 2. Comparison
+
+| | RelayVSR | ReCaVSR 2.0 | KandinskySR 2.0 |
+|---|---|---|---|
+| Mechanism | 1-step distilled Wan: only every 15th frame + last frame go through the Wan trunk, all other frames are rebuilt by the Flash decoder | Streaming Wan2.2: rolling KV history, encode → sample → decode tile by tile | ImageSR 1-step (single frame) / VideoSR 2-step distilled π-Flow + KVAE + x2/x4 latent upscaler |
+| Native scale | 2x / 4x | 4x trained (2x / 1.5 documented) | Video 2x / 2.25x / 4x, image 2x / 4x |
+| Relative speed | Fastest (only keyframes are sampled) | Slowest (every tile runs the full pipeline) | Medium-fast; 2 steps only, video runs in windows |
+| Peak VRAM | ~5.1 GB (trunk) + 0.12 GB (decoder) | ~6.2 GB INT8 / ~10.4 GB bf16, plus rolling KV (lower with `recav_kv_offload`) | ~13 GB video / ~9 GB image |
+| Temporal stability | Good; non-keyframes are synthesized, so fast motion / hard cuts can smear slightly | Strongest; the whole clip shares rolling context | Good; long clips run in 361-frame windows cross-faded across 9 frames |
+| Best for | Batch throughput, quick previews, static or slow-motion footage | Final quality on fast motion, sports, dance, long takes | Mixed image + video jobs, 1080p → 4K via 2.25x, generative detail recovery |
+| Main caveats | Keyframe interpolation can soften fast action; only 2x/4x (other ratios are bicubic-finished); video only | Slowest and hungriest; fixed prompt conditioning; needs ≥16 GB for a comfortable run | Requires the `ComfyUI-KandinskySR` pack and both x2/x4 upscalers; window joins briefly soften detail; a 1-frame video is routed as an image (force with `kand_mode = 视频`) |
+
+Deselection rule of thumb: throughput → RelayVSR; motion fidelity → ReCaVSR 2.0; stills + 4K generative detail → KandinskySR 2.0.
+
+### 中文
+
+#### 1. 模型目录（全部相对 `ComfyUI/models/`，ComfyUI 递归扫描子目录）
+
+**RelayVSR** — 不需要外部节点包，走 ComfyUI 原生 `comfy.ldm.wan.model_vsr`
+
+| 路径 | 体积 | 作用 |
+|---|---|---|
+| `diffusion_models/RelayVSR/relayvsr_x2_lightx2v_int8_convrot.safetensors` | ~4.9 GB | x2 Wan 主干（`relayvsr-wan-x2-v1`） |
+| `diffusion_models/RelayVSR/relayvsr_x4_int8_convrot.safetensors` | ~4.9 GB | x4 Wan 主干（`refvsr-wan-v1`） |
+| `vae/relayvsr VAE/relayvsr_flash_vae_x2_fp32.safetensors` | ~122 MB | x2 Flash 逐帧解码器（`relayvsr-flash-x2-v1`） |
+| `vae/relayvsr VAE/relayvsr_flash_vae_x4_fp32.safetensors` | ~122 MB | x4 Flash 解码器（`refvsr-flash-v1`） |
+
+一次只用一档（`relay_weights = Auto (by scale)` 自动选），但两档都留着才能按倍率自由切换。
+
+**ReCaVSR 2.0** — 插件内置 vendor 适配器，同样不需要外部节点包
+
+| 路径 | 体积 | 作用 |
+|---|---|---|
+| `recavsr/transformer_int8_convrot.safetensors` | ~6.0 GB | INT8 流式 Wan2.2 主干（默认首选） |
+| `recavsr/transformer.safetensors` | ~10.1 GB | bf16 主干（精度更高、显存更大） |
+| `recavsr/flashdecoder.safetensors` | ~218 MB | Flash 解码器（把全部帧还原成像素） |
+| `recavsr/prompt.safetensors` | ~4 MB | 管线固定使用的文本条件 |
+
+`model_file` 留空 = auto（先 INT8 ConvRot，没有则回退 bf16）。
+
+**KandinskySR 2.0** — 运行时复用第三方包 `ComfyUI-KandinskySR`（装在 `custom_nodes/ComfyUI-KandinskySR/`，无 pip 依赖）
+
+| 路径 | 体积 | 作用 |
+|---|---|---|
+| `diffusion_models/kandinsky-sr/kandinsky_image_sr_2.0_int8_convrot.safetensors` | 4.78 GiB | ImageSR 2.0（1 步，图像路线） |
+| `diffusion_models/kandinsky-sr/kandinsky6_vsr_2.0_distilled2steps_int8_convrot.safetensors` | 1.82 GiB | VideoSR 2.0（2 步蒸馏，视频路线） |
+| `vae/kandinsky-sr/kandinsky_kvae_3d_2.0_t4s16_bf16.safetensors` | 3.24 GiB | 视频路线用的 3D KVAE |
+| `latent_upscale_models/kandinsky-sr/kandinsky6_sr_latent_upscaler_x2_bf16.safetensors` | 1.42 GiB | x2 潜空间放大器 |
+| `latent_upscale_models/kandinsky-sr/kandinsky6_sr_latent_upscaler_x4_bf16.safetensors` | 2.69 GiB | x4 潜空间放大器（**只用 2x 也必须放**，包内加载器强制校验两条路径） |
+| `vae/ae.safetensors` | ~320 MB | 图像路线用的 FLUX.1 VAE |
+
+权重仓库：`https://huggingface.co/PedroMarinhoDev/Kandinsky-SR-ComfyUI`（国内可用 `https://hf-mirror.com`）。INT8 可换同系列 BF16，改 `_KAND_*_FILE` 常量即可。
+
+#### 2. 优缺点对比
+
+| | RelayVSR | ReCaVSR 2.0 | KandinskySR 2.0 |
+|---|---|---|---|
+| 机制 | 1 步蒸馏 Wan：只有每 15 帧的关键帧 + 末帧过 Wan 主干，其余帧全部由 Flash 解码器还原 | 流式 Wan2.2：滚动 KV 历史，逐块编码→采样→解码 | 图像 1 步 / 视频 2 步蒸馏 π-Flow + KVAE + x2/x4 潜空间放大器 |
+| 原生倍率 | 2x / 4x | 按 4x 训练（2x / 1.5 亦有文档） | 视频 2x / 2.25x / 4x，图像 2x / 4x |
+| 相对速度 | 最快（只采样关键帧） | 最慢（每块都跑完整管线） | 居中偏快；只要 2 步，视频按窗跑 |
+| 显存峰值 | ~5.1 GB 主干 + 0.12 GB 解码器 | ~6.2 GB INT8 / ~10.4 GB bf16，另加滚动 KV（开 `recav_kv_offload` 可降） | 视频 ~13 GB / 图像 ~9 GB |
+| 时序稳定性 | 好；非关键帧靠合成，快速运动/硬切处可能轻微拖影 | 最强；全片段共享滚动上下文 | 好；长片按 361 帧分窗，相邻窗 9 帧交叉淡化 |
+| 最适合 | 批量出片、快速预览、静态或慢动作素材 | 快速运动、体育/舞蹈、长镜头成片 | 图像+视频混合任务、1080P 走 2.25x 直上 4K、需要生成式细节重建 |
+| 主要缺点 | 关键帧插值会让快动作变软；只有 2x/4x（其它倍率靠 bicubic 补）；只管视频 | 最慢、显存最吃；文本条件固定不可控；建议 ≥16 GB 空闲显存 | 必须装 `ComfyUI-KandinskySR` 且 x2/x4 放大器两个文件都要在；分窗交界处细节短暂变软；单帧视频会被判成图像（可用 `kand_mode = 视频` 强制） |
+
+选型口诀：要吞吐 → RelayVSR；要运动保真 → ReCaVSR 2.0；要静帧/4K 生成式细节 → KandinskySR 2.0。
 
 ## Key Parameters (main node)
 

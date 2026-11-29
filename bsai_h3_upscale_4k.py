@@ -14,6 +14,8 @@ A dedicated video super-resolution / upscaling plugin for MiniMax H3.
   - DLSS 5（NVIDIA 神经渲染超分）—— DLSS SR + Neural Rendering，经 video2dlssnr 管道驱动
   - RelayVSR（一步蒸馏 Wan 视频超分）—— Wan 关键帧主干 + Flash 逐帧解码，
     走 ComfyUI 原生链路（comfy.ldm.wan.model_vsr），不依赖外部 RelayVSR 节点包
+  - KandinskySR 2.0（Kandinsky 6.0 Video SR 2.0，2 步蒸馏 π-Flow）—— 复用官方
+    kandinsky6-sr 节点包的 SR 管线，原生 2x / 2.25x / 4x，自带时序一致性
 
 节点列表 / Node list:
   - BSAI H3 upscale 4K            : 视频帧 -> AI 超分高清视频帧 (pixel-domain upscale)
@@ -32,6 +34,7 @@ import threading
 import urllib.request
 import shutil
 import functools
+import contextlib
 
 import numpy as np
 import torch
@@ -2214,6 +2217,267 @@ def _recavsr_upscale(frames, scale, model_file=None, color_fix="none", seed=42,
     return out.float().clamp(0, 1)
 
 
+# KandinskySR 2.0（comfyui-kandinskySR 节点包：ImageSR 1 步 / VideoSR 2 步）----------
+# 直接复用第三方包 ComfyUI-KandinskySR 的运行时（不复制 vendor 代码）：
+#   ImageSR 2.0：单张图，1 步采样，x2 / x4，FLUX.1 VAE（models/vae/ae.safetensors）
+#   VideoSR 2.0：帧序列，2 步蒸馏 π-Flow，x2 / x2.25 / x4，KVAE + x2/x4 潜空间放大器
+# 权重目录（folder_paths 递归扫描，节点下拉里的相对名就是 kandinsky-sr/xxx）：
+#   models/diffusion_models/kandinsky-sr/
+#     kandinsky_image_sr_2.0_int8_convrot.safetensors          (5.14 GB)
+#     kandinsky6_vsr_2.0_distilled2steps_int8_convrot.safetensors (1.96 GB)
+#   models/vae/kandinsky-sr/kandinsky_kvae_3d_2.0_t4s16_bf16.safetensors (3.48 GB)
+#   models/latent_upscale_models/kandinsky-sr/kandinsky6_sr_latent_upscaler_x2_bf16.safetensors
+#                                             ..._x4_bf16.safetensors
+# 视频放大器的两个文件（x2 / x4）由加载器强制校验，即使只跑 2x 也必须齐。
+_KAND_PACK_DIR = "ComfyUI-KandinskySR"
+_KAND_SUB = "kandinsky-sr"
+_KAND_IMAGE_FILE = _KAND_SUB + "/kandinsky_image_sr_2.0_int8_convrot.safetensors"
+_KAND_VIDEO_FILE = _KAND_SUB + "/kandinsky6_vsr_2.0_distilled2steps_int8_convrot.safetensors"
+_KAND_KVAE_FILE = _KAND_SUB + "/kandinsky_kvae_3d_2.0_t4s16_bf16.safetensors"
+_KAND_LU2_FILE = _KAND_SUB + "/kandinsky6_sr_latent_upscaler_x2_bf16.safetensors"
+_KAND_LU4_FILE = _KAND_SUB + "/kandinsky6_sr_latent_upscaler_x4_bf16.safetensors"
+_KAND_V2_REGISTRY = {}
+_KAND_V2_REPO = "https://huggingface.co/PedroMarinhoDev/Kandinsky-SR-ComfyUI"
+
+
+def _kand_v2_pack():
+    """按目录导入 ComfyUI-KandinskySR 的 kandinsky_sr 运行时。
+
+    只依赖它自己的包内模块（image / video / pipeline / video_io），不注册节点、
+    不改它的源码；ComfyUI 若已加载过同一包，sys.modules 会直接复用。
+    """
+    cached = _KAND_V2_REGISTRY.get("pack")
+    if cached:
+        return cached
+    custom_nodes = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    pack_dir = os.path.join(custom_nodes, _KAND_PACK_DIR)
+    if not os.path.isdir(pack_dir):
+        raise RuntimeError(
+            "KandinskySR 2.0 需要节点包 ComfyUI-KandinskySR：\n"
+            "  git clone https://github.com/PedroMarinhoDev/ComfyUI-KandinskySR "
+            "ComfyUI/custom_nodes/ComfyUI-KandinskySR\n"
+            "装好后重启 ComfyUI 再选择本引擎。")
+    if pack_dir not in sys.path:
+        sys.path.insert(0, pack_dir)
+    try:
+        import kandinsky_sr
+        import kandinsky_sr.image.loader
+        import kandinsky_sr.image.upscale
+        import kandinsky_sr.video.kvae
+        import kandinsky_sr.video.loader
+        import kandinsky_sr.video.nodes
+        import kandinsky_sr.video.pipeline
+        import kandinsky_sr.video.video_io
+        from kandinsky_sr import image as image_runtime
+        from kandinsky_sr import video as video_runtime
+    except Exception as error:  # noqa: BLE001
+        raise RuntimeError(
+            "ComfyUI-KandinskySR 导入失败（可能需要 ComfyUI 0.8.0+ / PyTorch 2.8+）："
+            + repr(error)) from error
+    pack = {
+        "root": kandinsky_sr,
+        "image": image_runtime,
+        "video": video_runtime,
+        "pipeline": video_runtime.pipeline,
+        "video_io": video_runtime.video_io,
+    }
+    _KAND_V2_REGISTRY["pack"] = pack
+    return pack
+
+
+def _kand_v2_path(folder, rel):
+    path = folder_paths.get_full_path(folder, rel)
+    if not path or not os.path.isfile(path) or os.path.getsize(path) <= 0:
+        raise RuntimeError(
+            "KandinskySR 2.0 权重缺失：models/" + folder + "/" + rel + "\n"
+            "从 " + _KAND_V2_REPO + " 下载同名文件（保持 kandinsky-sr/ 子目录）后重试。")
+    return path
+
+
+def _kand_v2_bundle(folder, rel, loader):
+    path = _kand_v2_path(folder, rel)
+    key = (path, os.path.getmtime(path), os.path.getsize(path))
+    cache = _KAND_V2_REGISTRY.setdefault(folder + ":" + rel, {})
+    if cache.get("key") == key:
+        return cache["value"]
+    print(f"[BSAI-H3-upscale] KandinskySR: loading {folder}/{rel}", flush=True)
+    value = loader(path)
+    cache.clear()
+    cache.update(key=key, value=value)
+    return value
+
+
+def _kand_v2_image_model():
+    pack = _kand_v2_pack()
+    return _kand_v2_bundle("diffusion_models", _KAND_IMAGE_FILE,
+                           lambda p: pack["image"].loader.load(p))
+
+
+def _kand_v2_flux_vae():
+    """ImageSR 用的是原版 FLUX.1 VAE（models/vae/ae.safetensors），走 ComfyUI 自带 VAELoader。"""
+    cached = _KAND_V2_REGISTRY.get("ae_vae")
+    if cached:
+        return cached
+    import comfy.sd
+    import comfy.utils
+    path = _kand_v2_path("vae", "ae.safetensors")
+    print("[BSAI-H3-upscale] KandinskySR: loading VAE ae.safetensors", flush=True)
+    sd = comfy.utils.load_torch_file(path)
+    vae = comfy.sd.VAE(sd=sd)
+    vae.throw_exception_if_invalid()
+    _KAND_V2_REGISTRY["ae_vae"] = vae
+    return vae
+
+
+def _kand_v2_video_models():
+    """VSR DiT + KVAE 各一份（主卡），x2 / x4 放大器按需读取（与官方加载器同等结构）。"""
+    pack = _kand_v2_pack()
+    video = pack["video"]
+    paths = {
+        "dit": _kand_v2_path("diffusion_models", _KAND_VIDEO_FILE),
+        "kvae": _kand_v2_path("vae", _KAND_KVAE_FILE),
+        "x2": _kand_v2_path("latent_upscale_models", _KAND_LU2_FILE),
+        "x4": _kand_v2_path("latent_upscale_models", _KAND_LU4_FILE),
+    }
+    key = tuple(sorted(paths.items())) + tuple(os.path.getsize(p) for p in paths.values())
+    cache = _KAND_V2_REGISTRY.get("video_models")
+    if cache and cache["key"] == key:
+        return cache["value"]
+    print("[BSAI-H3-upscale] KandinskySR: loading VSR DiT + KVAE "
+          f"{_KAND_VIDEO_FILE} / {_KAND_KVAE_FILE}", flush=True)
+    card = pack["pipeline"].Card(video.loader.load_dit(paths["dit"]),
+                                 video.kvae.load_kvae(paths["kvae"]))
+    models = video.nodes.VideoSRModels([card], {2: paths["x2"], 4: paths["x4"]})
+    _KAND_V2_REGISTRY["video_models"] = {"key": key, "value": models}
+    return models
+
+
+class _KandFrameSink:
+    """把 VideoSR 的输出帧收进内存：官方用 mp4 Writer 落盘，这里换成帧缓冲。
+
+    参数顺序与 video_io.Writer 一致，plugins 里只在 run() 内部被调用。
+    """
+
+    def __init__(self, path, width, height, fps, encoder, device, audio=None, **kwargs):
+        self.width, self.height, self.frames = int(width), int(height), []
+
+    def put(self, frames):
+        self.frames.append(frames.detach().to("cpu", copy=True))
+
+    def close(self):
+        pass
+
+    def abort(self):
+        pass
+
+
+def _kand_v2_image(frames, factor, creativity=4, tile_batch=1, kernels="fast"):
+    pack = _kand_v2_pack()
+    model, vae = _kand_v2_image_model(), _kand_v2_flux_vae()
+    out = pack["image"].upscale.upscale(model, vae, frames.float().clamp(0, 1),
+                                        int(factor), int(creativity), int(tile_batch), kernels)
+    return out.float().clamp(0, 1)
+
+
+def _kand_v2_video(frames, scale, seed=42, overlap=0.2, kernels="fast",
+                   stitch="pixels", window_frames=361):
+    pack = _kand_v2_pack()
+    video = pack["video"]
+    models = _kand_v2_video_models()
+    # 本插件节点输出的是帧序列，不做 24fps 抽帧（否则输出帧数会和输入不一致）。
+    source = pack["video_io"].ArrayFrames(frames.float().clamp(0, 1), 24.0)
+    sink = _KandFrameSink("", 0, 0, 24.0, "auto", models.cards[0].device)
+    # 包的 run() 用 SCALES 字典取倍率，必须先转成 "2x"/"2.25x"/"4x" 键
+    if float(scale) >= 3.0:
+        scale_key = "4x"
+    elif float(scale) >= 2.1:
+        scale_key = "2.25x"
+    else:
+        scale_key = "2x"
+    original = video.nodes.Writer
+    video.nodes.Writer = lambda *a, **k: sink
+    try:
+        video.nodes.KandinskyVideoSRUpscale.run(
+            models, source, scale_key, int(seed), float(overlap), "auto",
+            kernels, stitch, int(window_frames), models.cards[0].device, time.perf_counter())
+    finally:
+        video.nodes.Writer = original
+    if not sink.frames:
+        raise RuntimeError("KandinskySR 2.0 视频放大没有产出帧（window/scale 参数异常？）")
+    out = torch.cat(sink.frames, dim=0).float().div_(255)
+    return out.clamp(0, 1)
+
+
+def _kandinsky_native(scale, native="Auto"):
+    """目标倍率 → 原生倍率标签。Auto 按常用阈值就近取 2 / 2.25 / 4。"""
+    labels = {"x2": 2.0, "x2.25": 2.25, "x4": 4.0}
+    if native in labels:
+        return native, labels[native]
+    value = float(scale)
+    if value <= 2.05:
+        return "x2", 2.0
+    if value <= 2.7:
+        return "x2.25", 2.25
+    return "x4", 4.0
+
+
+def _kandinsky_upscale(frames, scale, native="Auto", mode="Auto", steps=2, tiles_batch=1,
+                       overlap=0.2, use_lu=True, fps=24.0, seed=42, creativity=4,
+                       kernels="fast", stitch="pixels", window_frames=361):
+    """KandinskySR 2.0：按输入自动分流（1 帧 = 图像 1 步 / 多帧 = 视频 2 步）。
+
+    frames      : IMAGE [B,H,W,3] float32 0..1（B=1 视为单图）
+    mode        : Auto / 图像 / 视频 —— 手动覆盖自动判定
+    scale       : 目标倍率（任意 1.0~8.0；原生 2 / 2.25 / 4，图像仅 2 / 4）
+    native      : Auto / x2 / x2.25 / x4 —— 锁定原生倍率
+    creativity  : 图像路线细节创造强度 0-8（4 = 官方默认）
+    steps       : 视频路线 π-Flow 步数（distilled2steps 权重固定 2）
+    kernels     : fast（Triton 融合核，推荐）/ exact（参考实现逐位对齐）
+    stitch      : 视频路线 pixels（逐块解码融合）/ latent（先融潜变量再解码，更快）
+    window_frames: 视频单窗帧数（1+8k，默认 361 ≈ 15s@24fps）
+    use_lu      : 兼容旧参数；新管线视频路线固定带潜空间放大器（x2/x4 两个文件必需）
+    """
+    if frames is None or frames.shape[0] < 1:
+        raise ValueError("KandinskySR input is empty")
+    total, in_h, in_w = int(frames.shape[0]), int(frames.shape[1]), int(frames.shape[2])
+    requested = float(scale)
+
+    forced = {"图像": "image", "image": "image", "视频": "video", "video": "video"}.get(mode, None)
+    route = forced or ("image" if total == 1 else "video")
+    label, native_scale = _kandinsky_native(requested, native)
+    t0 = time.time()
+
+    if route == "image":
+        factor = 2 if float(native_scale) <= 2.25 else 4
+        print(f"[BSAI-H3-upscale] KandinskySR ImageSR x{factor}: {in_w}x{in_h}, "
+              f"creativity={creativity}, kernels={kernels}", flush=True)
+        out = _kand_v2_image(frames, factor, creativity=creativity,
+                             tile_batch=tiles_batch, kernels=kernels)
+        done_scale = factor
+    else:
+        vscale = 2.0 if requested <= 2.05 else (2.25 if requested <= 2.7 else 4.0)
+        if native != "Auto":
+            vscale = {"x2": 2.0, "x2.25": 2.25, "x4": 4.0}.get(native, vscale)
+        print(f"[BSAI-H3-upscale] KandinskySR VideoSR x{vscale:g}: {total}f {in_w}x{in_h}, "
+              f"steps=2, kernels={kernels}, stitch={stitch}, window={window_frames}", flush=True)
+        out = _kand_v2_video(frames, vscale, seed=seed, overlap=overlap, kernels=kernels,
+                             stitch=stitch, window_frames=window_frames)
+        done_scale = vscale
+
+    out = out.float().clamp(0, 1)
+    print(f"[BSAI-H3-upscale] KandinskySR done in {time.time() - t0:.1f}s -> "
+          f"{int(out.shape[2])}x{int(out.shape[1])} ({int(out.shape[0])}f, {route})", flush=True)
+
+    th = int(round(in_h * requested)); tw = int(round(in_w * requested))
+    th += th % 2; tw += tw % 2
+    if (int(out.shape[1]), int(out.shape[2])) != (th, tw):
+        out = F.interpolate(out.permute(0, 3, 1, 2), size=(th, tw), mode="bicubic",
+                            align_corners=False).permute(0, 2, 3, 1).contiguous()
+        print(f"[BSAI-H3-upscale] KandinskySR resized x{done_scale:g} -> x{requested:.2f} "
+              f"({tw}x{th})", flush=True)
+    return out
+
+
 def _rtx_upscale(frames, scale, quality="Ultra"):
     """NVIDIA RTX Video Super Resolution (nvidia-vfx, no model files).
     直接内联 nvvfx 调用，不再依赖 ComfyUI-Yuan-Tool 插件。"""
@@ -3018,6 +3282,9 @@ _LEGACY_ENGINE = {
     "FlashVSR-v1.1 (扩散视频超分)": "FlashVSR-v1.1 (diffusion video SR)",
     "RelayVSR 4倍 (Wan一步超分)": "RelayVSR (one-step Wan VSR)",
     "RelayVSR (Wan一步超分)": "RelayVSR (one-step Wan VSR)",
+    "KandinskySR 2.0 (视频超分)": "KandinskySR 2.0 (auto image/video)",
+    "KandinskySR 2.0 (2步视频超分)": "KandinskySR 2.0 (auto image/video)",
+    "KandinskySR 2.0 (图像视频自动)": "KandinskySR 2.0 (auto image/video)",
     "SeedVR2 7B (扩散视频超分)": "SeedVR2 7B (diffusion video SR)",
     "SeedVR2 7B INT8 (ComfyUI原生)": "SeedVR2 7B INT8 (native ComfyUI)",
     "DLSS 5 (NVIDIA 神经渲染超分)": "DLSS 5 (NVIDIA neural SR)",
@@ -3106,6 +3373,7 @@ class BSAI_H3_Upscale4K:
         "FlashVSR-v1.1 (diffusion video SR)": "flashvsr",
         "RelayVSR (one-step Wan VSR)": "relayvsr",
         "ReCaVSR 2.0 (streaming Wan2.2 VSR)": "recavsr",
+        "KandinskySR 2.0 (auto image/video)": "kandinsky",
         "SeedVR2 7B (diffusion video SR)": "seedvr2",
         "SeedVR2 7B INT8 (native ComfyUI)": "seedvr2_int8",
         "NVIDIA RTX Video Super Res": "rtx",
@@ -3256,6 +3524,27 @@ class BSAI_H3_Upscale4K:
                 "recav_color_fix": (["none", "adain", "wavelet"], {"default": "none"}),
                 "recav_kernels": (["fast", "exact"], {"default": "fast"}),
                 "recav_kv_offload": ("BOOLEAN", {"default": False}),
+                # KandinskySR 2.0 专属参数（仅当 model_name 选择 KandinskySR 时生效）：
+                # 权重目录见 _kandinsky_upscale 注释（models/*/kandinsky-sr/）。
+                # kand_mode      : Auto 按输入帧数分流（1 帧 = ImageSR 1 步，多帧 = VideoSR 2 步），
+                #                  也可手动锁定“图像 / 视频”；
+                # kand_native    : Auto 按 scale 选档（<=2.05 用 x2，<=2.7 用 x2.25，其余 x4），
+                #                  也可手动锁定原生倍率（图像只有 x2 / x4）；
+                # kand_creativity: 图像路线细节创造强度 0-8（4 = 官方默认）；
+                # kand_kernels   : fast = Triton 融合核（快），exact = 参考实现逐位对齐；
+                # kand_stitch    : 视频路线拼接方式（pixels 逐块解码融合 / latent 先融潜变量）；
+                # kand_window    : 视频单窗帧数（1+8k，361 ≈ 15s@24fps）。
+                "kand_mode": (["Auto", "图像", "视频"], {"default": "Auto"}),
+                "kand_native": (["Auto", "x2", "x2.25", "x4"], {"default": "Auto"}),
+                "kand_steps": ("INT", {"default": 2, "min": 2, "max": 10, "step": 1}),
+                "kand_tiles_batch": ("INT", {"default": 1, "min": 1, "max": 16, "step": 1}),
+                "kand_overlap": ("FLOAT", {"default": 0.20, "min": 0.0, "max": 0.9, "step": 0.05}),
+                "kand_use_lu": ("BOOLEAN", {"default": True}),
+                "kand_creativity": ("INT", {"default": 4, "min": 0, "max": 8, "step": 1}),
+                "kand_kernels": (["fast", "exact"], {"default": "fast"}),
+                "kand_stitch": (["pixels", "latent"], {"default": "pixels"}),
+                "kand_window": ("INT", {"default": 361, "min": 17, "max": 505, "step": 8}),
+                "kand_fps": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.01}),
             },
         }
 
@@ -3274,6 +3563,10 @@ class BSAI_H3_Upscale4K:
         "  • RelayVSR (one-step Wan VSR, RelayVSR + LightX2V x2 weights): Wan keyframe trunk + Flash\n"
         "    per-frame decoder on ComfyUI's native chain (models/diffusion_models/RelayVSR + models/vae),\n"
         "    no external RelayVSR node pack needed; x2/x4 auto-paired by safetensors metadata\n"
+        "  • ReCaVSR 2.0 (streaming Wan2.2 VSR): one-step streaming Wan2.2 VSR, weights in models/recavsr\n"
+        "  • KandinskySR 2.0 (Kandinsky 6.0 Video SR 2.0): official kandinsky6-sr node pack pipeline\n"
+        "    (SR DiT + KVAE + optional latent upscaler), 2-step distilled π-Flow, native 2x/2.25x/4x,\n"
+        "    weights in models/diffusion_models/Kandinsky-6.0-VSR-2.0-distilled2steps-Diffusers/\n"
         "  • NVIDIA RTX Video Super Res: nvidia-vfx GPU SR (no model files)\n"
         "  • DLSS 5 (NVIDIA neural-render SR): DLSS SR + Neural Rendering, RTX hardware SR,\n"
         "    driven by the video2dlssnr pipeline (needs exe + nvngx_dlss.dll + nvngx_dlssnr.dll)\n"
@@ -3399,6 +3692,30 @@ class BSAI_H3_Upscale4K:
                 color_fix=g("recav_color_fix", "none"),
                 seed=42, kernels=g("recav_kernels", "fast"),
                 kv_offload=bool(g("recav_kv_offload", False)),
+            )
+            eff_scale = float(out.shape[1] / float(images.shape[1]))
+            temporal_strength = 0.0
+            lr_np = None
+        elif _engine == "kandinsky":
+            # --- KandinskySR 2.0（图像 1 步 / 视频 2 步蒸馏，按输入自动分流）----
+            # 图像路线：ImageSR 2.0 + FLUX VAE（ae.safetensors）
+            # 视频路线：VideoSR 2.0 + KVAE + x2/x4 潜空间放大器（2 步 π-Flow）
+            # 两条路线都自带分块与时序处理，本插件光流时序 pass 跳过；
+            # detail / softness / face_restore 仍可叠加微调。
+            out = _kandinsky_upscale(
+                images, float(scale),
+                native=g("kand_native", "Auto"),
+                mode=g("kand_mode", "Auto"),
+                steps=int(g("kand_steps", 2)),
+                tiles_batch=int(g("kand_tiles_batch", 1)),
+                overlap=float(g("kand_overlap", 0.2)),
+                use_lu=bool(g("kand_use_lu", True)),
+                fps=float(g("kand_fps", 24.0)),
+                seed=42,
+                creativity=int(g("kand_creativity", 4)),
+                kernels=g("kand_kernels", "fast"),
+                stitch=g("kand_stitch", "pixels"),
+                window_frames=int(g("kand_window", 361)),
             )
             eff_scale = float(out.shape[1] / float(images.shape[1]))
             temporal_strength = 0.0

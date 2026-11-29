@@ -46,6 +46,7 @@ One-click upscale of H3 720P videos / low-res images to 4K, with **Real-ESRGAN /
 - **Auto-Routing**: one-click engine selection by content/input (Quality→SeedVR2 fp8 / Speed / Portrait / Anime / UHD presets + face/resolution auto-detect), inspired by HitPaw VikPea's model selector
 - **Pixel-domain**: Real-ESRGAN family (x4plus / anime / general) + optical-flow temporal enhancement + batch frames
 - **Diffusion video**: FlashVSR-v1.1 / SeedVR2 7B (fp8 numz path + **INT8 ComfyUI-native path** dual engines)
+- **KandinskySR 2.0**: KandinskySR 2.0 auto image/video —— 1 帧走 ImageSR 2.0（1 步，FLUX VAE），多帧走 Kandinsky 6.0 Video SR 2.0（2 步蒸馏 π-Flow，KVAE + x2/x4 潜空间放大器，原生 2/2.25/4x，分窗 + 交叉淡化时序一致 VSR），运行时复用 `ComfyUI-KandinskySR`
 - **Hardware**: NVIDIA RTX Video Super Res / DLSS 5 neural rendering
 - **Generative**: VOSR 2.0 (CVPR 2026, blur→clear, best for poster text restoration) + engine combos (VOSR+DLSS5 perfect, VOSR+RTX for video)
 - **Face restore**: GFPGAN / CodeFormer (YOLOv8-Face detection)
@@ -54,7 +55,7 @@ One-click upscale of H3 720P videos / low-res images to 4K, with **Real-ESRGAN /
 
 ## Key Parameters (main node)
 
-`model_name` (incl. **auto routing**), `scale` (1-8), `tile_size`, `tile_pad`, `batch_frames`, `use_fp16`, `use_compile`, `temporal_strength`, `detail_amount`, `detail_radius`, `softness`, `detail_mode`, `face_restore`, `face_det_conf`, `face_blend`, `face_fidelity`, `face_temporal` (0.50 default), `input_adaptive` (auto), `auto_prefer` (quality/speed/portrait/anime/UHD), SeedVR2: `sv2_steps` (12), `sv2_cfg` (1.2), `sv2_sampler`, `sv2_scheduler`, `sv2_color` (lab), DLSS5: `dlss_style`/`dlss_intensity`/`dlss_detail`/`dlss_motion`.
+`model_name` (incl. **auto routing**), `scale` (1-8), `tile_size`, `tile_pad`, `batch_frames`, `use_fp16`, `use_compile`, `temporal_strength`, `detail_amount`, `detail_radius`, `softness`, `detail_mode`, `face_restore`, `face_det_conf`, `face_blend`, `face_fidelity`, `face_temporal` (0.50 default), `input_adaptive` (auto), `auto_prefer` (quality/speed/portrait/anime/UHD), SeedVR2: `sv2_steps` (12), `sv2_cfg` (1.2), `sv2_sampler`, `sv2_scheduler`, `sv2_color` (lab), DLSS5: `dlss_style`/`dlss_intensity`/`dlss_detail`/`dlss_motion`, KandinskySR: `kand_mode`（Auto/图像/视频，自动分流）/`kand_native`/`kand_creativity`/`kand_kernels`/`kand_stitch`/`kand_window`/`kand_tiles_batch`/`kand_overlap`（`kand_steps`/`kand_use_lu`/`kand_fps` 为兼容位）。
 
 ## Quick Start
 
@@ -272,6 +273,35 @@ The search area is now derived from the live install path: sibling ComfyUI packs
 ---
 
 ## 📝 更新日志
+
+### v2.12.0 — KandinskySR 2.0 升级：图像 / 视频自动分流（改用 ComfyUI-KandinskySR 运行时）
+- **下拉档位合并**：只保留 `KandinskySR 2.0 (auto image/video)`。旧的 `(2-step video SR)` 已从下拉移除，历史工作流里的同名字符串仍会被别名映射到新档位并照常执行。
+- **自动分流**：节点按输入帧数自动选路线——**1 帧 = 图像路线**（ImageSR 2.0，1 步，FLUX VAE `vae/ae.safetensors`），**多帧 = 视频路线**（VideoSR 2.0，2 步蒸馏 π-Flow + KVAE + x2/x4 潜空间放大器）。`kand_mode` 可强制 `图像` / `视频` 覆盖自动判定。
+- **实现方式（复用而非拷贝）**：直接复用第三方包 `ComfyUI-KandinskySR`（`git clone --depth 1 https://github.com/PedroMarinhoDev/ComfyUI-KandinskySR`，无 pip 依赖）。只 import 它包内的 `kandinsky_sr.image.* / video.*` 运行时代码，不注册它的节点、不改 vendor 源码；包缺失时报明确安装提示。
+- **权重目录（5 个文件 + 1 个 FLUX VAE）**，HF 仓库 `PedroMarinhoDev/Kandinsky-SR-ComfyUI`（镜像 `https://hf-mirror.com`）：
+  - `models/diffusion_models/kandinsky-sr/kandinsky_image_sr_2.0_int8_convrot.safetensors`（4.78 GiB，图像）
+  - `models/diffusion_models/kandinsky-sr/kandinsky6_vsr_2.0_distilled2steps_int8_convrot.safetensors`（1.82 GiB，视频）
+  - `models/vae/kandinsky-sr/kandinsky_kvae_3d_2.0_t4s16_bf16.safetensors`（3.24 GiB，视频 KVAE）
+  - `models/latent_upscale_models/kandinsky-sr/kandinsky6_sr_latent_upscaler_x2_bf16.safetensors`（1.42 GiB）
+  - `models/latent_upscale_models/kandinsky-sr/kandinsky6_sr_latent_upscaler_x4_bf16.safetensors`（2.69 GiB）
+  - `models/vae/ae.safetensors`（FLUX.1 VAE，图像路线用；本机已有）
+  - **x2 与 x4 必须同时存在**：包内视频加载器会校验两个放大器路径，即使只跑 2x。INT8 可换同系列 BF16（改 `_KAND_*_FILE` 常量即可）。
+- **专属参数**：`kand_mode`（Auto/图像/视频）、`kand_native`（Auto/x2/x2.25/x4，图像只有 2/4）、`kand_creativity`（0-8，默认 4，图像细节强度）、`kand_kernels`（fast/exact）、`kand_stitch`（pixels/latent，视频）、`kand_window`（361，1+8k，17-505）、`kand_tiles_batch`（1-16）、`kand_overlap`（0.2）；`kand_steps` / `kand_use_lu` / `kand_fps` 保留为兼容位（视频路线固定 2 步蒸馏、固定带放大器）。
+- **倍率与输出**：原生重度（图像 2/4，视频 2/2.25/4）算完后，按用户 `scale` 用 bicubic 精调到目标尺寸并 clamp，输出帧数与输入严格一致（内部按 `ArrayFrames(fps=24)` 喂入，不做抽帧）。
+- **长片处理**：视频按 `kand_window`（默认 361 帧 ≈ 15s@24fps）分窗，相邻窗共享 9 帧线性交叉淡化，避免接缝硬切。
+- **显存**：图像路线峰值约 9 GiB；视频路线约 13 GiB（DiT 1.82 + KVAE 3.24 + 放大器按需 + 分块激活）。建议空闲 ≥12 GiB（图像）/ ≥16 GiB（视频）。
+- **自检**：`tools/self_test_kandinsky.py`（`--frames 1` 走图像、`--frames 9` 走视频，`--save` 输出预览到 `ComfyUI/output/kandinsky_selftest/`）。
+- **旧方案下线**：原 `kandinsky6-sr` + `models/diffusion_models/Kandinsky-6.0-VSR-2.0-distilled2steps-Diffusers/`（17.4 GB）已不再被代码引用，可自行删除释放空间。
+
+### v2.11.0 — ~~新增「KandinskySR 2.0」引擎（复用官方 kandinsky6-sr 管线）~~（已由 v2.12.0 取代）
+- **新增档位**：模型下拉新增 `KandinskySR 2.0 (2-step video SR)`。Kandinsky 6.0 视频超分，2 步蒸馏 π-Flow，原生 2x / 2.25x / 4x（1080P 素材 2.25x 直上 4K）。
+- **实现方式（复用而非拷贝）**：直接调用已安装的官方 `kandinsky6-sr` 节点包（`Kandinsky6SRVAELoader` / `Kandinsky6LatentUpscalerLoader` / `Kandinsky6VSRUpscale`）+ ComfyUI 原生 `MODEL` 链路（SR DiT 走节点包注入的模型检测器）。不复制 vendor 代码、不改外部插件；节点包缺失时给出明确安装提示。
+- **权重目录**：`models/diffusion_models/Kandinsky-6.0-VSR-2.0-distilled2steps-Diffusers/`（transformer 3.19 GB + vae 6.96 GB + 可选 latent_upscaler 7.31 GB），HF 仓库 `kandinskylab/Kandinsky-6.0-VSR-2.0-distilled2steps-Diffusers`；国内建议走 ModelScope 同源镜像（`modelscope download kandinskylab/Kandinsky-6.0-VSR-2.0-distilled2steps-Diffusers --local_dir ...`，实测 27 MB/s）。
+- **专属参数**：`kand_native`（Auto/x2/x2.25/x4）、`kand_steps`（2）、`kand_tiles_batch`（1）、`kand_overlap`（0.2）、`kand_use_lu`（True=潜空间 LU 画质优先，False=纯像素路线省显存）、`kand_fps`（24）。
+- **长片处理**：官方模型单次预算 121 帧（5s@24fps），节点内按 121 帧分段、段内补帧对齐 1+8k 后再裁回原帧数，输出帧数与输入一致，下游合成/音频不受影响。
+- **后处理**：自带时序一致性（Hann 分块融合），本插件光流时域 pass 自动跳过；`detail / softness / face_restore` 仍可叠加。
+- **显存策略**：适配器在推理前 `force_full_load` 把 SR DiT + KVAE（+ LU）整载进显存，避免 ComfyUI 低显存“部分卸载”导致 KVAE 自定义卷积报 dtype 不匹配；装不下时直接给出可操作提示（关掉其它占显存的 ComfyUI/渲染任务、`kand_use_lu=False` 省约 7GB、降 scale）。建议空闲显存 ≥16GB（LU 路线）/ ≥11GB（像素路线）。
+- **自检**：`tools/self_test_kandinsky.py`（`--save` 输出预览 PNG 到 `ComfyUI/output/kandinsky_selftest/`）。
 
 ### v2.10.0 — 新增「RelayVSR (one-step Wan VSR)」引擎（移植 RelayVSR / LightX2V x2，不装外部节点包）
 - **新增档位**：模型下拉新增 `RelayVSR (one-step Wan VSR)`，一步蒸馏 Wan 视频超分（RelayVSR + LightX2V RelayVSR_X2 同源）。

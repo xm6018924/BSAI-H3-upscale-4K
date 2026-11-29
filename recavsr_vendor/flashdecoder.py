@@ -39,7 +39,9 @@ if triton is not None:
     def _local_forward(Q, K, V, OUT, HEIGHT: tl.constexpr, WIDTH: tl.constexpr, HQ: tl.constexpr, HK: tl.constexpr,
                        D: tl.constexpr, WH: tl.constexpr, WW: tl.constexpr, COLS: tl.constexpr, QF: tl.constexpr,
                        NF: tl.constexpr, Q_OFFSET: tl.constexpr, TW: tl.constexpr, R: tl.constexpr,
-                       BH: tl.constexpr, BW: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr):
+                       BH: tl.constexpr, BW: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr,
+                       ROWS: tl.constexpr, STEPS: tl.constexpr,
+                       H_LO: tl.constexpr, H_HI: tl.constexpr, W_LO: tl.constexpr, W_HI: tl.constexpr):
         n: tl.constexpr = HEIGHT * WIDTH
         tile_y, tile_x, bh = tl.program_id(0), tl.program_id(1), tl.program_id(2)
         qt = tile_y // triton.cdiv(HEIGHT, BH)
@@ -56,23 +58,22 @@ if triton is not None:
         maximum = tl.full((BM,), -float("inf"), tl.float32)
         denominator = tl.full((BM,), 0, tl.float32)
         scale: tl.constexpr = D**-0.5 * 1.4426950408889634
-        rows: tl.constexpr = min(WH + BH - 1, HEIGHT)
         for source in tl.static_range(TW * R):
             # Block-causal groups of R frames, bidirectional inside a group, TW groups back.
             plane = ((qt + Q_OFFSET) // R - TW + 1) * R + source
             valid_plane = (plane >= 0) & (plane < NF)
             if valid_plane:
-                top, left = tl.maximum(tile_y * BH - WH // 2, 0), tl.maximum(tile_x * BW - WW // 2, 0)
-                for offset in range(tl.cdiv(rows * COLS, BN)):
+                top, left = tl.maximum(tile_y * BH + H_LO, 0), tl.maximum(tile_x * BW + W_LO, 0)
+                for offset in tl.range(0, STEPS):
                     p = offset * BN + tl.arange(0, BN)
                     ky, kx = top + p // COLS, left + p % COLS
-                    valid_k = (p < rows * COLS) & (ky >= 0) & (ky < HEIGHT) & (kx >= 0) & (kx < WIDTH) & valid_plane
+                    valid_k = (p < ROWS * COLS) & (ky >= 0) & (ky < HEIGHT) & (kx >= 0) & (kx < WIDTH) & valid_plane
                     ki = plane * n + ky * WIDTH + kx
                     k = tl.load(K + ((batch * HK + kv_head) * NF * n + ki[None, :]) * D + d[:, None], valid_k[None, :], 0)
                     scores = tl.dot(q, k).to(tl.float32) * scale
                     allowed = (valid_k[None, :]
-                               & (ky[None, :] >= qy[:, None] - WH // 2) & (ky[None, :] < qy[:, None] + WH // 2)
-                               & (kx[None, :] >= qx[:, None] - WW // 2) & (kx[None, :] < qx[:, None] + WW // 2))
+                               & (ky[None, :] >= qy[:, None] + H_LO) & (ky[None, :] < qy[:, None] + H_HI)
+                               & (kx[None, :] >= qx[:, None] + W_LO) & (kx[None, :] < qx[:, None] + W_HI))
                     scores = tl.where(allowed, scores, -float("inf"))
                     new_max = tl.maximum(maximum, tl.max(scores, 1))
                     safe_max = tl.where(new_max == -float("inf"), 0.0, new_max)
@@ -105,10 +106,18 @@ def local_attention(query, key, value, height, width, window, group_size, tempor
         q, k, v = query.contiguous(), key.contiguous(), value.contiguous()
         out = torch.empty_like(q)
         bh, bw = TILES[kernels]
+        bn = 64
+        # The reference masks with `dy >= -wh // 2 and dy < wh // 2`; for odd windows that window is asymmetric
+        # (Python floors the negated half), so the offsets are handed over instead of re-deriving them in the jit.
+        h_lo, h_hi, w_lo, w_hi = -wh // 2, wh // 2, -ww // 2, ww // 2
+        cols = min(triton.next_power_of_2(ww + bw - 1), triton.next_power_of_2(width))
+        rows = min(wh + bh - 1, height)
+        steps = (rows * cols + bn - 1) // bn  # computed here: tl.cdiv inside the jit header broke on Triton 3.5
         grid = (qf * triton.cdiv(height, bh), triton.cdiv(width, bw), q.shape[0] * q.shape[1])
         _local_forward[grid](q, k, v, out, height, width, q.shape[1], k.shape[1], q.shape[-1], wh, ww,
-                             min(triton.next_power_of_2(ww + bw - 1), triton.next_power_of_2(width)),
-                             qf, nf, nf - qf, temporal_window, group_size, bh, bw, bh * bw, 64, num_warps=4, num_stages=2)
+                             cols, qf, nf, nf - qf, temporal_window, group_size, bh, bw, bh * bw, bn, rows, steps,
+                             h_lo, h_hi, w_lo, w_hi,
+                             num_warps=4, num_stages=2)
         return out
     # without Triton or CUDA: 64 queries at a time against every key, masked; many times slower
     k = torch.arange(nf * n, device=query.device)

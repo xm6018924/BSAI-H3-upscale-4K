@@ -384,6 +384,12 @@ The search area is now derived from the live install path: sibling ComfyUI packs
 
 ## 📝 更新日志
 
+### v2.12.3 — 修 ReCaVSR 2.0 在 Triton 3.5 下编译失败（`Did you forget to add @triton.jit?`）
+- **症状**：`RecaVSR` 选 `kernels = exact` 时报 `triton.compiler.errors.CompilationError ... ValueError('Did you forget to add @triton.jit?')`，指向 `recavsr_vendor/flashdecoder.py` 的 `local_attention` 循环头。原因是 Triton 3.5 不再允许在 jit 循环头里调用 `tl.cdiv` 这类自带语义的 builtin（该表达式在 Python 层求值，拿不到 `_semantic`）。
+- **修法**：把循环上界、行数、窗口上下界全部改在 host 端算成普通 int，作为 `constexpr` 形参传给 kernel（`STEPS` / `ROWS` / `H_LO` / `H_HI` / `W_LO` / `W_HI`），kernel 内改用 `tl.range(0, STEPS)`；同时把窗口偏移和 patch 原点统一成参考实现的 `-wh // 2` 语义（奇数窗口下 Python 取整会让窗口不对称，原 kernel 用的是对称窗口，两者在奇数窗口下结果不一致）。
+- **验证**：kernel 与 torch 参考路径逐元素对齐（fp16，最大差 <1.2e-4，覆盖 window 5/11/24、group_size 1/4、单帧/多帧缓存）；引擎级自检 `tools/self_test_recavsr.py` 在 5090 上 `--kernels exact` 290.7s（8 帧 144×256 → 576×1024）、`--kernels fast` 40.5s，两次帧间差 0.222 / 0.222（两路结果一致），均 PASS。
+- **性能提示**：`exact` 是上游参考核对用的保守 kernel，实测比 `fast`（comfy-kitchen 融合窗口注意力）慢 7 倍左右；只跑 1 组帧（`group_size == 1`）时建议选 `fast`。
+
 ### v2.12.2 — KandinskySR 运行时内置化：彻底去掉外部节点包依赖
 - **移植方式**：把上游 `PedroMarinhoDev/ComfyUI-KandinskySR` 的 `kandinsky_sr` 运行时代码整包内置到本插件的 `kandinsky_sr_vendor/`（`image/`、`video/`、`kernels/` 共 46 个 py 文件，约 455 KB），随插件一起分发；同时保留上游 `LICENSE-MIT`、`LICENSE`、`NOTICE` 与原始 README，MIT 归属完整。
 - **加载方式**：`_kand_v2_pack()` 改为用独立包名 `_bsai_kandinsky_sr_vendor` 加载内置目录（不再往 `sys.path` 插 `custom_nodes/ComfyUI-KandinskySR`，因此不会和别处同名 `kandinsky_sr` 包串味），只显式 import 需要的 `image.* / video.*` 子模块，不注册任何节点。

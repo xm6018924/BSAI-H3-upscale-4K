@@ -292,6 +292,8 @@ The search area is now derived from the live install path: sibling ComfyUI packs
 - **显存**：图像路线峰值约 9 GiB；视频路线约 13 GiB（DiT 1.82 + KVAE 3.24 + 放大器按需 + 分块激活）。建议空闲 ≥12 GiB（图像）/ ≥16 GiB（视频）。
 - **自检**：`tools/self_test_kandinsky.py`（`--frames 1` 走图像、`--frames 9` 走视频，`--save` 输出预览到 `ComfyUI/output/kandinsky_selftest/`）。
 - **旧方案下线**：原 `kandinsky6-sr` + `models/diffusion_models/Kandinsky-6.0-VSR-2.0-distilled2steps-Diffusers/`（17.4 GB）已不再被代码引用，可自行删除释放空间。
+- **旧工作流兼容（v2.12.1）**：早年保存的工作流里 `model_name` 是 `KandinskySR 2.0 (2-step video SR)`、`kand_native` 存整数 `2`、`kand_tiles_batch` 存 `0`、`kand_overlap` 存 `1.0`、`kand_steps` 存 `1`，会被 ComfyUI 默认校验直接丢弃整条 prompt。现在 `VALIDATE_INPUTS` 接管这几个档位的校验，运行时统一归一（tiles_batch 0→1、overlap >0.9→0.9、native 2/4→x2/x4、window 对齐 1+8k），旧工作流打开即可直接跑，不必手改参数。
+- **权重查找**：改为走 `folder_paths.get_full_path()`（支持 extra_model_paths 与软链接），不再死认 `ComfyUI/models` 绝对路径；报错时会打印实际扫描到的模型目录，便于排查 junction 失效。
 
 ### v2.11.0 — ~~新增「KandinskySR 2.0」引擎（复用官方 kandinsky6-sr 管线）~~（已由 v2.12.0 取代）
 - **新增档位**：模型下拉新增 `KandinskySR 2.0 (2-step video SR)`。Kandinsky 6.0 视频超分，2 步蒸馏 π-Flow，原生 2x / 2.25x / 4x（1080P 素材 2.25x 直上 4K）。

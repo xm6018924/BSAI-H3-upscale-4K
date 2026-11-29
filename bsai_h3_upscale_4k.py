@@ -2288,9 +2288,13 @@ def _kand_v2_pack():
 def _kand_v2_path(folder, rel):
     path = folder_paths.get_full_path(folder, rel)
     if not path or not os.path.isfile(path) or os.path.getsize(path) <= 0:
+        bases = list(folder_paths.folder_names_and_paths.get(folder, ((), ()))[0]) if hasattr(
+            folder_paths, "folder_names_and_paths") else []
         raise RuntimeError(
             "KandinskySR 2.0 权重缺失：models/" + folder + "/" + rel + "\n"
-            "从 " + _KAND_V2_REPO + " 下载同名文件（保持 kandinsky-sr/ 子目录）后重试。")
+            "  ComfyUI 扫描到该模型目录 " + str(bases) + "，但里面没有这个文件。\n"
+            "  常见原因：models 下的子目录软链接（junction）失效 / 只存在于另一份 ComfyUI 安装。\n"
+            "  从 " + _KAND_V2_REPO + " 下载同名文件（保持 kandinsky-sr/ 子目录）放到上述任一路径后重试。")
     return path
 
 
@@ -2409,8 +2413,15 @@ def _kand_v2_video(frames, scale, seed=42, overlap=0.2, kernels="fast",
 
 
 def _kandinsky_native(scale, native="Auto"):
-    """目标倍率 → 原生倍率标签。Auto 按常用阈值就近取 2 / 2.25 / 4。"""
+    """目标倍率 → 原生倍率标签。Auto 按常用阈值就近取 2 / 2.25 / 4。
+
+    兼容旧版工作流：kand_native 那时是整数（2 / 4）。
+    """
     labels = {"x2": 2.0, "x2.25": 2.25, "x4": 4.0}
+    if isinstance(native, (int, float)) and not isinstance(native, bool):
+        native = {2: "x2", 2.25: "x2.25", 4: "x4"}.get(float(native), "Auto")
+    elif isinstance(native, str) and native.strip() in ("2", "2.0", "4", "4.0", "2.25"):
+        native = {"2": "x2", "2.0": "x2", "2.25": "x2.25", "4": "x4", "4.0": "x4"}[native.strip()]
     if native in labels:
         return native, labels[native]
     value = float(scale)
@@ -2441,6 +2452,15 @@ def _kandinsky_upscale(frames, scale, native="Auto", mode="Auto", steps=2, tiles
         raise ValueError("KandinskySR input is empty")
     total, in_h, in_w = int(frames.shape[0]), int(frames.shape[1]), int(frames.shape[2])
     requested = float(scale)
+
+    # 归一旧版工作流的下挂值（VALIDATE_INPUTS 放行后由这里收口）：
+    # kand_tiles_batch=0 → 1；kand_overlap 可能存 1.0 → 0.9；kand_window 保证是 1+8k。
+    tiles_batch = max(1, min(16, int(tiles_batch or 1)))
+    overlap = max(0.0, min(0.9, float(overlap)))
+    window_frames = max(17, min(505, int(window_frames or 361)))
+    window_frames = ((window_frames - 1) // 8) * 8 + 1
+    creativity = max(0, min(8, int(creativity)))
+    steps = max(1, int(steps or 2))
 
     forced = {"图像": "image", "image": "image", "视频": "video", "video": "video"}.get(mode, None)
     route = forced or ("image" if total == 1 else "video")
@@ -3314,6 +3334,10 @@ def _validate_bsai_legacy(input_types):
         "model_name": _LEGACY_ENGINE,
         "model": _LEGACY_TOPAZ_MODEL,
     }
+    if not isinstance(input_types, dict):
+        # ComfyUI 传入的是"上游连线类型"（list），不是下拉值；这种情况直接放行，
+        # 下拉值的旧版兼容由这里的 _LEGACY_* 映射在运行时做。
+        return True
     out = {}
     for key, m in legacy_map.items():
         v = input_types.get(key)
@@ -3382,6 +3406,9 @@ class BSAI_H3_Upscale4K:
         "VOSR 2.0 (CVPR2026 generative SR)": "vosr2",
         "VOSR 2.0 + DLSS 5 (dual-engine)": "vosr_dlss",
         "VOSR 2.0 + RTX (recommended 2-stage)": "vosr_rtx",
+        # 兼容别名：旧版（v2.11.0 试装版）存盘的工作流里 model_name 是这个字符串，
+        # 保留一项以免打开老工作流时下拉项失效；行为与 auto image/video 完全一致。
+        "KandinskySR 2.0 (2-step video SR)": "kandinsky",
     }
 
     # Generative Topaz engine options (prepended to the Real-ESRGAN model list).
@@ -3549,7 +3576,18 @@ class BSAI_H3_Upscale4K:
         }
 
     @classmethod
-    def VALIDATE_INPUTS(cls, input_types):
+    def VALIDATE_INPUTS(cls, input_types, model_name=None, auto_prefer=None,
+                        input_adaptive=None, face_restore=None, face_det_backend=None,
+                        model=None, kand_mode=None, kand_native=None, kand_steps=None,
+                        kand_tiles_batch=None, kand_overlap=None, kand_window=None,
+                        kand_creativity=None):
+        """放行旧版工作流存下的下挂值。
+
+        这些档位在历史版本里有过不同的选项枚举 / 数值范围（例如 kand_native 存的是整数 2、
+        kand_tiles_batch 存 0、kand_overlap 存 1.0、kand_steps 存 1、model_name 存旧显示名）。
+        默认校验会因为"不在列表 / 低于下限"把整条 prompt 丢弃；这里把这些档位的校验接过来，
+        统一在运行时归一到合法取值（见 _kandinsky_upscale 开头的 clamp）。
+        """
         return _validate_bsai_legacy(input_types)
 
     RETURN_TYPES = ("IMAGE", "INT", "INT", "FLOAT", "STRING")

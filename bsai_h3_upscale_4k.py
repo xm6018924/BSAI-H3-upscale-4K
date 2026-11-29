@@ -26,6 +26,7 @@ Classic ComfyUI API (INPUT_TYPES / NODE_CLASS_MAPPINGS) for max compatibility
 with ComfyUI 0.34.x and community builds.
 """
 import comfy.model_management as model_management
+import importlib
 import os
 import sys
 import math
@@ -2217,8 +2218,9 @@ def _recavsr_upscale(frames, scale, model_file=None, color_fix="none", seed=42,
     return out.float().clamp(0, 1)
 
 
-# KandinskySR 2.0（comfyui-kandinskySR 节点包：ImageSR 1 步 / VideoSR 2 步）----------
-# 直接复用第三方包 ComfyUI-KandinskySR 的运行时（不复制 vendor 代码）：
+# KandinskySR 2.0（内置运行时：ImageSR 1 步 / VideoSR 2 步蒸馏）---------------------
+# 运行时代码已内置到本插件的 kandinsky_sr_vendor/（上游 PedroMarinhoDev/ComfyUI-KandinskySR，
+# MIT，含 LICENSE/NOTICE），**不再需要外部节点包 ComfyUI-KandinskySR**：
 #   ImageSR 2.0：单张图，1 步采样，x2 / x4，FLUX.1 VAE（models/vae/ae.safetensors）
 #   VideoSR 2.0：帧序列，2 步蒸馏 π-Flow，x2 / x2.25 / x4，KVAE + x2/x4 潜空间放大器
 # 权重目录（folder_paths 递归扫描，节点下拉里的相对名就是 kandinsky-sr/xxx）：
@@ -2229,7 +2231,8 @@ def _recavsr_upscale(frames, scale, model_file=None, color_fix="none", seed=42,
 #   models/latent_upscale_models/kandinsky-sr/kandinsky6_sr_latent_upscaler_x2_bf16.safetensors
 #                                             ..._x4_bf16.safetensors
 # 视频放大器的两个文件（x2 / x4）由加载器强制校验，即使只跑 2x 也必须齐。
-_KAND_PACK_DIR = "ComfyUI-KandinskySR"
+_KAND_VENDOR_DIR = "kandinsky_sr_vendor"
+_KAND_VENDOR_PKG = "_bsai_kandinsky_sr_vendor"
 _KAND_SUB = "kandinsky-sr"
 _KAND_IMAGE_FILE = _KAND_SUB + "/kandinsky_image_sr_2.0_int8_convrot.safetensors"
 _KAND_VIDEO_FILE = _KAND_SUB + "/kandinsky6_vsr_2.0_distilled2steps_int8_convrot.safetensors"
@@ -2241,41 +2244,38 @@ _KAND_V2_REPO = "https://huggingface.co/PedroMarinhoDev/Kandinsky-SR-ComfyUI"
 
 
 def _kand_v2_pack():
-    """按目录导入 ComfyUI-KandinskySR 的 kandinsky_sr 运行时。
+    """导入插件内置的 kandinsky_sr 运行时（kandinsky_sr_vendor/）。
 
-    只依赖它自己的包内模块（image / video / pipeline / video_io），不注册节点、
-    不改它的源码；ComfyUI 若已加载过同一包，sys.modules 会直接复用。
+    只依赖包内模块（image / video / pipeline / video_io），不注册节点、不改上游源码。
+    用独立包名加载，避免和别的 ComfyUI 节点包里的同名 kandinsky_sr 冲突。
     """
     cached = _KAND_V2_REGISTRY.get("pack")
     if cached:
         return cached
-    custom_nodes = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    pack_dir = os.path.join(custom_nodes, _KAND_PACK_DIR)
-    if not os.path.isdir(pack_dir):
+    vendor_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), _KAND_VENDOR_DIR)
+    if not os.path.isdir(os.path.join(vendor_dir, "kandinsky_sr")):
         raise RuntimeError(
-            "KandinskySR 2.0 需要节点包 ComfyUI-KandinskySR：\n"
-            "  git clone https://github.com/PedroMarinhoDev/ComfyUI-KandinskySR "
-            "ComfyUI/custom_nodes/ComfyUI-KandinskySR\n"
-            "装好后重启 ComfyUI 再选择本引擎。")
-    if pack_dir not in sys.path:
-        sys.path.insert(0, pack_dir)
+            "KandinskySR 2.0 的内置运行时缺失：本插件目录下应有 " + _KAND_VENDOR_DIR
+            + "/kandinsky_sr/。请重新下载完整插件包（含该目录）后重启 ComfyUI。")
+    root = _load_plugin_package(vendor_dir, _KAND_VENDOR_PKG)
     try:
-        import kandinsky_sr
-        import kandinsky_sr.image.loader
-        import kandinsky_sr.image.upscale
-        import kandinsky_sr.video.kvae
-        import kandinsky_sr.video.loader
-        import kandinsky_sr.video.nodes
-        import kandinsky_sr.video.pipeline
-        import kandinsky_sr.video.video_io
-        from kandinsky_sr import image as image_runtime
-        from kandinsky_sr import video as video_runtime
+        importlib.import_module(_KAND_VENDOR_PKG + ".kandinsky_sr")
+        importlib.import_module(_KAND_VENDOR_PKG + ".kandinsky_sr.image.loader")
+        importlib.import_module(_KAND_VENDOR_PKG + ".kandinsky_sr.image.upscale")
+        importlib.import_module(_KAND_VENDOR_PKG + ".kandinsky_sr.kernels.fused")
+        importlib.import_module(_KAND_VENDOR_PKG + ".kandinsky_sr.video.kvae")
+        importlib.import_module(_KAND_VENDOR_PKG + ".kandinsky_sr.video.loader")
+        importlib.import_module(_KAND_VENDOR_PKG + ".kandinsky_sr.video.nodes")
+        importlib.import_module(_KAND_VENDOR_PKG + ".kandinsky_sr.video.pipeline")
+        importlib.import_module(_KAND_VENDOR_PKG + ".kandinsky_sr.video.video_io")
+        image_runtime = importlib.import_module(_KAND_VENDOR_PKG + ".kandinsky_sr.image")
+        video_runtime = importlib.import_module(_KAND_VENDOR_PKG + ".kandinsky_sr.video")
     except Exception as error:  # noqa: BLE001
         raise RuntimeError(
-            "ComfyUI-KandinskySR 导入失败（可能需要 ComfyUI 0.8.0+ / PyTorch 2.8+）："
-            + repr(error)) from error
+            "KandinskySR 2.0 内置运行时导入失败（需要 ComfyUI 0.8.0+ / PyTorch 2.8+，"
+            "且插件目录未损坏）：" + repr(error)) from error
     pack = {
-        "root": kandinsky_sr,
+        "root": root,
         "image": image_runtime,
         "video": video_runtime,
         "pipeline": video_runtime.pipeline,

@@ -5,7 +5,7 @@ Run from the plugin folder with the ComfyUI runtime (no ComfyUI server needed):
     C:\BSAI\ComfyUI-BSAI_pro_v43\python\python.exe -s tools\self_test_kandinsky.py --frames 9 --scale 2 --save
 
 It builds a small synthetic clip (default 9 frames 144x256), runs the engine the node
-uses through the third-party ComfyUI-KandinskySR runtime:
+uses through the plug-in's built-in KandinskySR runtime (kandinsky_sr_vendor/):
 
     image route  : 1 frame  -> ImageSR 2.0 + FLUX VAE (models/vae/ae.safetensors)
     video route  : N frames -> VideoSR 2.0 (2-step distilled) + KVAE + x2/x4 latent upscaler
@@ -27,7 +27,7 @@ COMFY = os.path.dirname(os.path.dirname(PLUGIN))  # custom_nodes/<plugin> -> Com
 
 
 def load_plugin():
-    """The node only needs the ComfyUI runtime; ComfyUI-KandinskySR is imported lazily."""
+    """The node only needs the ComfyUI runtime; the Kandinsky runtime is bundled in the plugin."""
     sys.path.insert(0, COMFY)
     os.chdir(COMFY)
     import folder_paths  # noqa: F401 - plugin requirement
@@ -56,12 +56,12 @@ def main():
     args = ap.parse_args()
 
     import torch
+    import folder_paths
     mod = load_plugin()
 
-    pack_dir = os.path.join(COMFY, "custom_nodes", "ComfyUI-KandinskySR")
-    if not os.path.isdir(pack_dir):
-        print("[selftest] ComfyUI-KandinskySR is not installed:\n"
-              "  git clone --depth 1 https://github.com/PedroMarinhoDev/ComfyUI-KandinskySR", file=sys.stderr)
+    vendor = os.path.join(PLUGIN, "kandinsky_sr_vendor", "kandinsky_sr")
+    if not os.path.isdir(vendor):
+        print("[selftest] built-in KandinskySR runtime missing:\n  " + vendor, file=sys.stderr)
         return 2
 
     missing = []
@@ -71,9 +71,8 @@ def main():
                          ("latent_upscale_models", mod._KAND_LU2_FILE),
                          ("latent_upscale_models", mod._KAND_LU4_FILE),
                          ("vae", "ae.safetensors")):
-        full = os.path.join(COMFY, "models", folder, name.replace("/", os.sep))
-        if not os.path.isfile(full):
-            missing.append(full)
+        if not folder_paths.get_full_path(folder, name):
+            missing.append(f"models/{folder}/{name}")
     if missing:
         print("[selftest] missing weights (HF: PedroMarinhoDev/Kandinsky-SR-ComfyUI):\n  "
               + "\n  ".join(missing), file=sys.stderr)

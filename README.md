@@ -48,7 +48,7 @@ One-click upscale of H3 720P videos / low-res images to 4K, with **Real-ESRGAN /
 - **Diffusion video**: FlashVSR-v1.1 / SeedVR2 7B (fp8 numz path + **INT8 ComfyUI-native path** dual engines)
 - **RelayVSR**: one-step distilled Wan VSR (Wan keyframe trunk + Flash per-frame decoder, ComfyUI-native `comfy.ldm.wan.model_vsr`, no external node pack)
 - **ReCaVSR 2.0**: streaming Wan2.2 VSR (rolling KV history, INT8 or bf16 transformer + flash decoder, optional KV offload)
-- **KandinskySR 2.0**: KandinskySR 2.0 auto image/video —— 1 帧走 ImageSR 2.0（1 步，FLUX VAE），多帧走 Kandinsky 6.0 Video SR 2.0（2 步蒸馏 π-Flow，KVAE + x2/x4 潜空间放大器，原生 2/2.25/4x，分窗 + 交叉淡化时序一致 VSR），运行时复用 `ComfyUI-KandinskySR`
+- **KandinskySR 2.0**: auto image/video —— 1 frame goes through ImageSR 2.0 (1 step, FLUX VAE), multi-frame goes through Kandinsky 6.0 Video SR 2.0 (2-step distilled π-Flow, KVAE + x2/x4 latent upscaler, native 2/2.25/4x, windowed + cross-faded temporal VSR); runtime is bundled in `kandinsky_sr_vendor/`, no external node pack needed
 - **Hardware**: NVIDIA RTX Video Super Res / DLSS 5 neural rendering
 - **Generative**: VOSR 2.0 (CVPR 2026, blur→clear, best for poster text restoration) + engine combos (VOSR+DLSS5 perfect, VOSR+RTX for video)
 - **Face restore**: GFPGAN / CodeFormer (YOLOv8-Face detection)
@@ -83,7 +83,7 @@ Only one scale is needed at a time (`relay_weights = Auto (by scale)`), but keep
 
 `model_file` is empty by default = auto (INT8 ConvRot first, bf16 fallback).
 
-**KandinskySR 2.0** — runs on the third-party `ComfyUI-KandinskySR` pack (`custom_nodes/ComfyUI-KandinskySR/`, no pip deps)
+**KandinskySR 2.0** — runs on the runtime bundled inside this plugin (`kandinsky_sr_vendor/`, no pip deps, no external node pack required)
 
 | Path | Size | Role |
 |---|---|---|
@@ -106,7 +106,7 @@ Weights repo: `https://huggingface.co/PedroMarinhoDev/Kandinsky-SR-ComfyUI` (mir
 | Peak VRAM | ~5.1 GB (trunk) + 0.12 GB (decoder) | ~6.2 GB INT8 / ~10.4 GB bf16, plus rolling KV (lower with `recav_kv_offload`) | ~13 GB video / ~9 GB image |
 | Temporal stability | Good; non-keyframes are synthesized, so fast motion / hard cuts can smear slightly | Strongest; the whole clip shares rolling context | Good; long clips run in 361-frame windows cross-faded across 9 frames |
 | Best for | Batch throughput, quick previews, static or slow-motion footage | Final quality on fast motion, sports, dance, long takes | Mixed image + video jobs, 1080p → 4K via 2.25x, generative detail recovery |
-| Main caveats | Keyframe interpolation can soften fast action; only 2x/4x (other ratios are bicubic-finished); video only | Slowest and hungriest; fixed prompt conditioning; needs ≥16 GB for a comfortable run | Requires the `ComfyUI-KandinskySR` pack and both x2/x4 upscalers; window joins briefly soften detail; a 1-frame video is routed as an image (force with `kand_mode = 视频`) |
+| Main caveats | Keyframe interpolation can soften fast action; only 2x/4x (other ratios are bicubic-finished); video only | Slowest and hungriest; fixed prompt conditioning; needs ≥16 GB for a comfortable run | Ships with its own runtime inside this plugin (`kandinsky_sr_vendor/`, MIT) so there is nothing extra to install; both x2/x4 upscalers are still required; window joins briefly soften detail; a 1-frame video is routed as an image (force with `kand_mode = 视频`) |
 
 Deselection rule of thumb: throughput → RelayVSR; motion fidelity → ReCaVSR 2.0; stills + 4K generative detail → KandinskySR 2.0.
 
@@ -136,7 +136,7 @@ Deselection rule of thumb: throughput → RelayVSR; motion fidelity → ReCaVSR 
 
 `model_file` 留空 = auto（先 INT8 ConvRot，没有则回退 bf16）。
 
-**KandinskySR 2.0** — 运行时复用第三方包 `ComfyUI-KandinskySR`（装在 `custom_nodes/ComfyUI-KandinskySR/`，无 pip 依赖）
+**KandinskySR 2.0** — 运行时已内置在本插件里（`kandinsky_sr_vendor/`，无 pip 依赖，**不需要额外装 `ComfyUI-KandinskySR` 节点包**）
 
 | 路径 | 体积 | 作用 |
 |---|---|---|
@@ -159,7 +159,7 @@ Deselection rule of thumb: throughput → RelayVSR; motion fidelity → ReCaVSR 
 | 显存峰值 | ~5.1 GB 主干 + 0.12 GB 解码器 | ~6.2 GB INT8 / ~10.4 GB bf16，另加滚动 KV（开 `recav_kv_offload` 可降） | 视频 ~13 GB / 图像 ~9 GB |
 | 时序稳定性 | 好；非关键帧靠合成，快速运动/硬切处可能轻微拖影 | 最强；全片段共享滚动上下文 | 好；长片按 361 帧分窗，相邻窗 9 帧交叉淡化 |
 | 最适合 | 批量出片、快速预览、静态或慢动作素材 | 快速运动、体育/舞蹈、长镜头成片 | 图像+视频混合任务、1080P 走 2.25x 直上 4K、需要生成式细节重建 |
-| 主要缺点 | 关键帧插值会让快动作变软；只有 2x/4x（其它倍率靠 bicubic 补）；只管视频 | 最慢、显存最吃；文本条件固定不可控；建议 ≥16 GB 空闲显存 | 必须装 `ComfyUI-KandinskySR` 且 x2/x4 放大器两个文件都要在；分窗交界处细节短暂变软；单帧视频会被判成图像（可用 `kand_mode = 视频` 强制） |
+| 主要缺点 | 关键帧插值会让快动作变软；只有 2x/4x（其它倍率靠 bicubic 补）；只管视频 | 最慢、显存最吃；文本条件固定不可控；建议 ≥16 GB 空闲显存 | 运行时随插件自带（`kandinsky_sr_vendor/`，MIT），不用再装外部包；但 x2/x4 放大器两个文件都要在；分窗交界处细节短暂变软；单帧视频会被判成图像（可用 `kand_mode = 视频` 强制） |
 
 选型口诀：要吞吐 → RelayVSR；要运动保真 → ReCaVSR 2.0；要静帧/4K 生成式细节 → KandinskySR 2.0。
 
@@ -384,10 +384,17 @@ The search area is now derived from the live install path: sibling ComfyUI packs
 
 ## 📝 更新日志
 
+### v2.12.2 — KandinskySR 运行时内置化：彻底去掉外部节点包依赖
+- **移植方式**：把上游 `PedroMarinhoDev/ComfyUI-KandinskySR` 的 `kandinsky_sr` 运行时代码整包内置到本插件的 `kandinsky_sr_vendor/`（`image/`、`video/`、`kernels/` 共 46 个 py 文件，约 455 KB），随插件一起分发；同时保留上游 `LICENSE-MIT`、`LICENSE`、`NOTICE` 与原始 README，MIT 归属完整。
+- **加载方式**：`_kand_v2_pack()` 改为用独立包名 `_bsai_kandinsky_sr_vendor` 加载内置目录（不再往 `sys.path` 插 `custom_nodes/ComfyUI-KandinskySR`，因此不会和别处同名 `kandinsky_sr` 包串味），只显式 import 需要的 `image.* / video.*` 子模块，不注册任何节点。
+- **外部包可删**：`custom_nodes/ComfyUI-KandinskySR` 已不再被引用，可直接删除（本机 C/G 两份都已移除）。缺 `kandinsky_sr_vendor/` 时节点会明确提示"重新下载完整插件包"。
+- **自检**：`tools/self_test_kandinsky.py` 的存在性检查改为校验内置 `kandinsky_sr_vendor/kandinsky_sr`，权重检查改用 `folder_paths.get_full_path()`；在外部包被改名/移除的状态下图像与视频两条路线均 PASS。
+- **无新增依赖**：上游本身无 pip 依赖，内置后依然只需要 ComfyUI 0.8.0+ / PyTorch 2.8+。
+
 ### v2.12.0 — KandinskySR 2.0 升级：图像 / 视频自动分流（改用 ComfyUI-KandinskySR 运行时）
 - **下拉档位合并**：只保留 `KandinskySR 2.0 (auto image/video)`。旧的 `(2-step video SR)` 已从下拉移除，历史工作流里的同名字符串仍会被别名映射到新档位并照常执行。
 - **自动分流**：节点按输入帧数自动选路线——**1 帧 = 图像路线**（ImageSR 2.0，1 步，FLUX VAE `vae/ae.safetensors`），**多帧 = 视频路线**（VideoSR 2.0，2 步蒸馏 π-Flow + KVAE + x2/x4 潜空间放大器）。`kand_mode` 可强制 `图像` / `视频` 覆盖自动判定。
-- **实现方式（复用而非拷贝）**：直接复用第三方包 `ComfyUI-KandinskySR`（`git clone --depth 1 https://github.com/PedroMarinhoDev/ComfyUI-KandinskySR`，无 pip 依赖）。只 import 它包内的 `kandinsky_sr.image.* / video.*` 运行时代码，不注册它的节点、不改 vendor 源码；包缺失时报明确安装提示。
+- **实现方式（起步为复用，v2.12.2 起改为内置）**：v2.12.0 直接复用第三方包 `ComfyUI-KandinskySR` 的运行时代码；v2.12.2 已把这份运行时（上游 MIT）整包移植进本插件的 `kandinsky_sr_vendor/`，不再依赖外部节点包。
 - **权重目录（5 个文件 + 1 个 FLUX VAE）**，HF 仓库 `PedroMarinhoDev/Kandinsky-SR-ComfyUI`（镜像 `https://hf-mirror.com`）：
   - `models/diffusion_models/kandinsky-sr/kandinsky_image_sr_2.0_int8_convrot.safetensors`（4.78 GiB，图像）
   - `models/diffusion_models/kandinsky-sr/kandinsky6_vsr_2.0_distilled2steps_int8_convrot.safetensors`（1.82 GiB，视频）

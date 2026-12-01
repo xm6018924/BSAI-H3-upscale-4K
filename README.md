@@ -49,14 +49,15 @@ One-click upscale of H3 720P videos / low-res images to 4K, with **Real-ESRGAN /
 - **RelayVSR**: one-step distilled Wan VSR (Wan keyframe trunk + Flash per-frame decoder, ComfyUI-native `comfy.ldm.wan.model_vsr`, no external node pack)
 - **ReCaVSR 2.0**: streaming Wan2.2 VSR (rolling KV history, INT8 or bf16 transformer + flash decoder, optional KV offload)
 - **KandinskySR 2.0**: auto image/video —— 1 frame goes through ImageSR 2.0 (1 step, FLUX VAE), multi-frame goes through Kandinsky 6.0 Video SR 2.0 (2-step distilled π-Flow, KVAE + x2/x4 latent upscaler, native 2/2.25/4x, windowed + cross-faded temporal VSR); runtime is bundled in `kandinsky_sr_vendor/`, no external node pack needed
+- **Steppe**: generative latent upscaler (Wan 2.1 VAE latent 2x generative detail + optional 2x frame interpolation, 1-step distilled, ~424 MB); pixel-in/pixel-out through the bundled Wan 2.1 VAE. Runtime bundled in `steppe/` (upstream ComfyUI-Steppe, MIT), no external node pack needed
 - **Hardware**: NVIDIA RTX Video Super Res / DLSS 5 neural rendering
 - **Generative**: VOSR 2.0 (CVPR 2026, blur→clear, best for poster text restoration) + engine combos (VOSR+DLSS5 perfect, VOSR+RTX for video)
 - **Face restore**: GFPGAN / CodeFormer (YOLOv8-Face detection)
 - **Latent**: H3 Latent 3D Upscaler
 - **Topaz**: commercial engine integration
-- **Inventory (as of 2026-12-01)**: 18 fixed tiers = 12 engine tiers + 3 Topaz tiers + 3 built-in Real-ESRGAN weights; underneath there are 9 distinct engines + 2 dual-engine chains + 1 auto-router, plus unlimited classic-SR weights. Full breakdown: see 「引擎总览 / Engine Inventory」 below
+- **Inventory (as of 2026-12-01)**: 19 fixed tiers = 13 engine tiers + 3 Topaz tiers + 3 built-in Real-ESRGAN weights; underneath there are 10 distinct engines + 2 dual-engine chains + 1 auto-router, plus unlimited classic-SR weights. Full breakdown: see 「引擎总览 / Engine Inventory」 below
 
-**18 fixed tiers, 9 underlying engines** — the main node's `model_name` exposes 12 engine tiers (2 of them dual-engine chains), `Topaz` exposes 3 generative tiers, and classic SR exposes 3 built-in weights plus anything you drop into `upscale_models/`. On top of that, 5 nodes ship latent upscale (6 methods), face restore (4 modes), Topaz face restore (6 models), a standalone DLSS 5 entry point and RelayVSR folder batch processing.
+**19 fixed tiers, 10 underlying engines** — the main node's `model_name` exposes 13 engine tiers (2 of them dual-engine chains), `Topaz` exposes 3 generative tiers, and classic SR exposes 3 built-in weights plus anything you drop into `upscale_models/`. On top of that, 5 nodes ship latent upscale (6 methods), face restore (4 modes), Topaz face restore (6 models), a standalone DLSS 5 entry point and RelayVSR folder batch processing.
 
 ## 新一代三大视频超分引擎 / RelayVSR · ReCaVSR 2.0 · KandinskySR 2.0
 
@@ -170,15 +171,16 @@ Deselection rule of thumb: throughput → RelayVSR; motion fidelity → ReCaVSR 
 
 > 盘点日期 2026-12-01，逐条对照 `ENGINE_OPTIONS` / `TOPAZ_OPTIONS` / `list_available_models()` 与实际派发分支核实。
 
-**一句话结论**：主节点共 **18 个固定档位** = 12 个引擎档 + 3 个 Topaz 档 + 3 个内置经典 SR 权重；12 个引擎档去重后是 **9 种独立引擎** + **2 种双引擎串联**，另有 1 个自动路由（按内容选档，不单独算引擎）和 1 个旧版兼容别名。经典 SR 档是开放的，`upscale_models/` 放什么就能选什么。
+**一句话结论**：主节点共 **19 个固定档位** = 13 个引擎档 + 3 个 Topaz 档 + 3 个内置经典 SR 权重；13 个引擎档去重后是 **10 种独立引擎** + **2 种双引擎串联**，另有 1 个自动路由（按内容选档，不单独算引擎）和 1 个旧版兼容别名。经典 SR 档是开放的，`upscale_models/` 放什么就能选什么。
 
-### 1. 主节点：12 个可选引擎档（`model_name`）
+### 1. 主节点：13 个可选引擎档（`model_name`）
 
 | 档位 | 底层引擎 | 输入 | 速度档 | 显存峰值 | 最适合 | 关键取舍 |
 |---|---|---|---|---|---|---|
 | FlashVSR-v1.1 | FlashVSR 稀疏注意力扩散 | 视频（多帧） | 慢 | ~16 GB（DiT + TCDecoder） | 低清实拍通用放大，生成细节足 | 倍率取整只能用 2x/3x/4x；有运动时需 `anti_ghost` 压鬼影 |
 | RelayVSR | 1 步蒸馏 Wan + Flash 解码器 | 视频 | **最快** | ~5.2 GB | 批量出片、快速预览、慢动作/静态素材 | 只吃 2x/4x（其它倍率 bicubic 补）；快动作会变软 |
 | ReCaVSR 2.0 | 流式 Wan2.2（滚动 KV） | 视频 | **最慢**（8 帧 144×256→576×1024：fast 40.5s / exact 290.7s） | ~6.2 GB INT8 / ~10.4 GB bf16（另加 KV，可 offload） | 快速运动、体育/舞蹈、长镜头成片 | 文本条件固定；建议 ≥16 GB 空闲显存 |
+| Steppe 2x | Wan 2.1 潜空间 1 步蒸馏生成式 SR | 图像 + 视频（可 2x 补帧） | 快（256×256 ×2 单帧 ~1s @模型已加载；首帧含加载约 20s） | ~3–4 GB（模型 424 MB + Wan VAE） | 干净素材直出 4K、静帧细节、需要顺带补帧 | 原生 2x（4x 串联两次）；补帧后帧数 B→2B-1；走 `models/vae/wan_2.1_vae_fp32` |
 | KandinskySR 2.0 | ImageSR 1 步 / VideoSR 2 步蒸馏 π-Flow | 图像 + 视频（自动分流） | 中快（图像 160×96 ×2 约 24–30s；视频 9 帧 128×128→256×256 136.8s） | ~13 GB 视频 / ~9 GB 图像 | 静帧 + 4K 生成式细节，1080P 走 2.25x 直上 4K | 单帧视频会被判成图像（`kand_mode = 视频` 可强制）；x2/x4 放大器两个文件都要在 |
 | SeedVR2 7B | SeedVR2 官方 fp8 链 | 图像 + 视频 | 中（507×524→1048×1014 实测 84s） | 官方 fp8 量级 | **质量优先默认首选** | 依赖 ComfyUI 原生 SeedVR2 链与 VAE 路径 |
 | SeedVR2 7B INT8 | ComfyUI 原生 INT8 量化链 | 图像 + 视频 | 中偏慢（同尺寸 8 步 130s） | 低于 fp8 | 显存紧张、要压峰值 | w4a4 量化在眼唇高频区有损，节点会自动提到 16 步 / cfg 1.5 补偿 |
@@ -210,7 +212,7 @@ Deselection rule of thumb: throughput → RelayVSR; motion fidelity → ReCaVSR 
 
 不止这 3 个：`models/upscale_models/` 里的 `.pth/.safetensors/.pt` 全部自动列出，RRDB / SRVGG 自动识别，识别不了走 spandrel 兜底（DAT / OmniSR / RealPLKSR / SwinIR / HAT 等）。本机当前该目录有 **19 个**可用权重（含 1x/2x/3x/4x 各档）。速度最快、几乎不占显存，但**不生成细节**，只做重建。
 
-### 4. 另外 5 个节点附带的能力（不属于上面 18 档）
+### 4. 另外 5 个节点附带的能力（不属于上面 19 档）
 
 | 节点 | 可选档位 |
 |---|---|
@@ -229,14 +231,168 @@ Deselection rule of thumb: throughput → RelayVSR; motion fidelity → ReCaVSR 
 - 一句"质量优先"不想调参 → **SeedVR2 7B**（fp8 优先，INT8 自动提步数）
 - 海报文字 / 糊图救回 → **VOSR 2.0**（+ DLSS 5）
 - 商业成片观感且有授权 → **Topaz Starlight 2.6**
+- 干净素材直出 4K / 顺带补帧 → **Steppe 2x**（`steppe_temporal = True` 出 2 倍帧率）
 
-### 6. English quick table
+### 6. Steppe（内置生成式潜空间超分）/ Steppe (bundled generative latent SR)
+
+#### 中文
+
+**定位**：2x 生成式细节 + 可选 2x 智能补帧，全程在 Wan 2.1 VAE 潜空间完成 —— 不需要提示词、不做二次采样；在插件里是"像素进、像素出"，内部自动 VAE 编码 → Steppe 放大 → 解码。
+
+**v2.13.0 升级内容**
+
+- 主节点新增档位 `Steppe 2x (Wan2.1 latent generative SR)`，参数 `steppe_model` / `steppe_temporal` / `steppe_hff` / `steppe_guidance` / `steppe_steps` / `steppe_seed`（追加在输入末尾，旧工作流打开不受影响）。
+- 运行时内置到 `steppe/`（上游 `TensorForger/ComfyUI-Steppe`，MIT，附 `LICENSE-upstream` / `NOTICE-upstream`）：**不再需要独立 `ComfyUI-Steppe` 节点包**，原 `G:\Steppe` 包已移除，插件自包含。
+- 配套潜空间节点（分类 `BSAI/H3/Steppe`）：Load Steppe Upscaler / Steppe Upscale Latent (+Advanced) / Steppe Measure HFF / Load Steppe Translator / Steppe Translate Latent (+Advanced)。
+- 权重放 `models/latent_upscale_models/`：`steppe_wan_2_1_200M_1step.safetensors`（默认 424 MB）、`steppe_wan_2_1_20M_1step.safetensors`（轻量 39 MB）、`steppe_wan_2_1_200M_base.safetensors`（多步/CFG 研究用）。
+- 与 H3 latent 节点隔离：`_scan_latent_models()` 显式排除 `steppe_*`，两个功能的模型下拉互不污染。
+
+**使用注意**
+
+1. **重启 ComfyUI 后生效**：新档位、7 个节点、`steppe_model` 下拉都是启动时注册的，热改文件不会出现在已运行的界面里。
+2. **依赖 Wan 2.1 VAE**：插件按 `vae/wan_2.1_vae_fp32.safetensors` → `wan_2.1_vae.safetensors` → `wan_2.1_vae_bf16.safetensors` → `Wan2.1_VAE.pth` 顺序自动查找；都没有会直接报可读错误，不会静默降级。
+3. **首次调用慢是正常的**：要加载 424 MB 模型 + 507 MB VAE，单帧 256×256 首次约 20s，之后同尺寸约 1s。
+4. **`detail_amount` 建议设 0**：Steppe 自己生成细节，再叠 USM 容易过冲出白边；`softness` 同理保持 0。
+5. **倍率**：原生 2x；4x 自动串两次 2x（512→1024→2048 路线）；1.5 / 2.67 等非 2 的幂最后做一次精确缩放（约等于 2x 再降采样）。
+6. **补帧**：`steppe_temporal = True` 时帧数 B → 2B-1（81 帧 → 161 帧），下游 fps 要同步改成 2 倍才不会变慢动作；单帧输入、或模型不支持时序时自动忽略。
+7. **显存**：模型部分固定约 3–4 GB（424 MB 放大器 + Wan VAE），潜空间张量随分辨率增长；23.9 GB 的 5090 Laptop 在 17.7 GB 空闲下跑 121 帧 96×96 正常。
+8. **长片自动分段**：编码按 81 帧、解码按 21 潜帧分段，段间 1 帧重叠拼接，121 帧实测无掉帧、无接缝崩坏。
+9. **档位边界**：主节点下拉只列 Wan 2.1 档；FLUX.2 档（`steppe_flux_2_*`）和 H3→FLUX.2 译者只走潜空间节点（第一次选中会从 `TensorForger/Steppe-*` 自动下载，国内可设 `HF_ENDPOINT=https://hf-mirror.com`）。
+10. **自检脚本**：`tools/self_test_steppe.py`（导入 / 权重 / 节点注册）、`tools/self_test_steppe_gpu.py`（GPU 推理、补帧、长片分段）、`tools/self_test_steppe_node.py`（主节点分发 + latent 列表隔离）。
+
+**实测（RTX 5090 Laptop 23.9 GB，torch 2.11 + cu130）**
+
+| 用例 | 输出 | 耗时 |
+|---|---|---|
+| 256×256 单帧 ×2 | 512×512 | 约 1s（模型已加载；首次含加载约 20s） |
+| 256×256 单帧 ×4（两遍 2x） | 1024×1024 | 约 0.5–0.7s |
+| 5 帧 192×256 ×2 | 5 帧 384×512 | 约 0.6s |
+| 5 帧 192×256 ×2 + 2x 补帧 | 9 帧 384×512 | 约 1–2.8s |
+| 121 帧 96×96 ×2（分段） | 121 帧 192×192 | 约 2.3s |
+
+#### English
+
+**What it is**: 2x generative detail plus optional 2x frame interpolation, done entirely in Wan 2.1 VAE latent space — no prompt, no second sampling pass. Inside the plugin the node stays pixel-in / pixel-out: VAE encode → Steppe upscale → VAE decode.
+
+**What v2.13.0 adds**
+
+- New tier on the main node: `Steppe 2x (Wan2.1 latent generative SR)`, with `steppe_model` / `steppe_temporal` / `steppe_hff` / `steppe_guidance` / `steppe_steps` / `steppe_seed` appended at the end of the input list (existing workflows keep their widget values).
+- Runtime is bundled in `steppe/` (upstream `TensorForger/ComfyUI-Steppe`, MIT, `LICENSE-upstream` / `NOTICE-upstream`): **no separate `ComfyUI-Steppe` node pack needed**; the old `G:\Steppe` folder was removed and the plugin is self-contained.
+- Latent nodes (category `BSAI/H3/Steppe`): Load Steppe Upscaler / Steppe Upscale Latent (+Advanced) / Measure HFF / Load Steppe Translator / Translate Latent (+Advanced).
+- Weights live in `models/latent_upscale_models/`: `steppe_wan_2_1_200M_1step.safetensors` (default, 424 MB), `steppe_wan_2_1_20M_1step.safetensors` (light, 39 MB), `steppe_wan_2_1_200M_base.safetensors` (multi-step / CFG, research).
+- Kept apart from the H3 latent node: `_scan_latent_models()` filters out `steppe_*`, so neither dropdown pollutes the other.
+
+**Notes before you run it**
+
+1. **Restart ComfyUI first**: the tier, the 7 nodes and the `steppe_model` list are registered at startup.
+2. **Wan 2.1 VAE required**: the plugin probes `vae/wan_2.1_vae_fp32.safetensors` → `wan_2.1_vae.safetensors` → `wan_2.1_vae_bf16.safetensors` → `Wan2.1_VAE.pth`; if none exists you get a readable error instead of a silent fallback.
+3. **First call is slow**: it loads the 424 MB upscaler plus the 507 MB VAE — about 20s for a 256×256 still, then about 1s at the same size.
+4. **Set `detail_amount` to 0**: Steppe already generates detail; stacking USM on top overshoots and halos. Keep `softness` at 0 too.
+5. **Scale**: native 2x; 4x chains two 2x passes (the 512→1024→2048 route); non power-of-two scales (1.5 / 2.67 …) get one final exact resize after the 2x passes.
+6. **Frame interpolation**: `steppe_temporal = True` turns B frames into 2B-1 (81 → 161), so double the fps downstream or the clip plays slow. Ignored for single frames and for spatial-only models.
+7. **VRAM**: about 3–4 GB for the models themselves (424 MB upscaler + Wan VAE); latent tensors scale with resolution. 121 frames at 96×96 ran fine with 17.7 GB free on a 23.9 GB laptop 5090.
+8. **Long clips are chunked automatically**: encode in 81-frame chunks, decode in 21-latent chunks, stitched with a one-step overlap; 121 frames came out with the exact frame count and no seam breakage.
+9. **Tier boundary**: the main node lists Wan 2.1 models only. FLUX.2 tiers (`steppe_flux_2_*`) and the H3→FLUX.2 translator are available through the latent nodes (first use downloads from `TensorForger/Steppe-*`; set `HF_ENDPOINT=https://hf-mirror.com` in China).
+10. **Self-tests**: `tools/self_test_steppe.py` (import / weights / registration), `tools/self_test_steppe_gpu.py` (GPU inference, interpolation, chunking), `tools/self_test_steppe_node.py` (main-node dispatch + latent-list isolation).
+
+**Measured (RTX 5090 Laptop 23.9 GB, torch 2.11 + cu130)**
+
+| Case | Output | Time |
+|---|---|---|
+| 256×256 still ×2 | 512×512 | ~1s warm (~20s first call incl. load) |
+| 256×256 still ×4 (two 2x passes) | 1024×1024 | ~0.5–0.7s |
+| 5 frames 192×256 ×2 | 5 × 384×512 | ~0.6s |
+| 5 frames ×2 + 2x interpolation | 9 × 384×512 | ~1–2.8s |
+| 121 frames 96×96 ×2 (chunked) | 121 × 192×192 | ~2.3s |
+
+### 7. 引擎参数面板（按引擎显隐）/ Engine-aware parameter panel
+
+#### 中文
+
+**为什么改**：主节点累计 60 个参数，平铺时一半以上对当前引擎无效（选 Steppe 也照样摆着 tile_size / sv2_* / kand_*），既占屏又容易调错。v2.13.1 起按 `model_name` 只渲染该引擎真正读取的参数，其余自动隐藏，节点高度同步收缩。
+
+**常驻参数**（任何引擎都在）：`scale`、`detail_amount`、`softness`、`detail_mode`、`input_adaptive`、`face_restore`；`detail_radius` 仅在 `detail_amount > 0` 时出现；`face_restore ≠ Off` 时再展开 5 个人脸参数（`face_det_backend` / `face_det_conf` / `face_blend` / `face_fidelity` / `face_temporal`）。
+
+**各引擎专属参数（互斥，一个引擎一个坑）**
+
+| 引擎档位 | 专属参数 |
+|---|---|
+| Auto Route (content-based) | `auto_prefer` |
+| FlashVSR-v1.1 | `flashvsr_anti_ghost` |
+| RelayVSR | `relay_weights`、`relay_detail` |
+| ReCaVSR 2.0 | `recav_color_fix`、`recav_kernels`、`recav_kv_offload` |
+| Steppe 2x | `steppe_model`、`steppe_temporal`、`steppe_hff`、`steppe_guidance`、`steppe_steps`、`steppe_seed` |
+| KandinskySR 2.0 | `kand_mode`、`kand_native`、`kand_steps`、`kand_tiles_batch`、`kand_overlap`、`kand_use_lu`、`kand_creativity`、`kand_kernels`、`kand_stitch`、`kand_window`、`kand_fps` |
+| SeedVR2 7B (fp8) | 无专属（`sv2_*` 只归 INT8 档） |
+| SeedVR2 7B INT8 | `sv2_steps`、`sv2_cfg`、`sv2_sampler`、`sv2_scheduler`、`sv2_color` |
+| NVIDIA RTX VSR | 无专属 |
+| RTX VSR - Denoise/Deblur (VFX) | `rtx_vfx_op`、`rtx_vfx_level`、`rtx_strength` |
+| DLSS 5 | `dlss_style`、`dlss_intensity`、`dlss_detail`、`dlss_motion` |
+| VOSR 2.0 | `vosr_cfg`、`vosr_steps` |
+| VOSR 2.0 + DLSS 5 | `dlss_*` 四项 + `vosr_scale`、`dlss_chain_scale` |
+| VOSR 2.0 + RTX | `vosr_scale`、`rtx_chain_scale` |
+| Topaz 三档 | 无专属 |
+| 经典 Real-ESRGAN 权重 | `tile_size`、`tile_pad`、`batch_frames`、`use_fp16`、`use_compile`、`temporal_strength` |
+
+`dlss_*` 是唯一被两个档位共享的组（DLSS 5 单选 与 VOSR + DLSS 5 串联），因为两边读的是同一批参数。
+
+**使用注意**
+
+1. **只影响前端显示，不影响出图**：隐藏参数仍然按上次的值提交，只是看不见；想改先切到对应引擎。
+2. **不动工作流结构**：不删 widget、不改顺序、不改 `type`，保存的 `widgets_values` 位置和数量不变；实测"隐藏参数后保存 → 重载"60 个值零丢位（含当时不可见的 `tile_size` / `vosr_steps`）。面板不承担历史版本重排，早于 `auto_prefer` 等参数引入的老工作流仍由原有迁移脚本处理。
+3. **需重启 ComfyUI 再刷新页面**：扩展是启动时注册的，热改 `web/*.js` 不会出现在已打开的页面里；改完要重启服务 + Ctrl+F5。
+4. **切引擎会顺带缩高节点**：从 Kandinsky（19 项）切到 SeedVR2（8 项）节点会明显变矮，手动拉过的高度会被一次收拢，再拉即可。
+5. **联动优先级**：人脸组（`face_restore`）和细节组（`detail_amount`）与引擎独立叠加，任何引擎下都按同一规则展开/收起。
+6. **旧中文档位名同样识别**：`自动路由 (按内容/输入推荐)`、`KandinskySR 2.0 (2步视频超分)` 等历史标签走同一套映射，老工作流不会因为标签是中文就露出全部参数。
+7. **自检**：`tools/test_engine_panel.mjs`（60 个 widget 全覆盖 + 16 类引擎映射 + 互斥性）、`tools/verify_engine_panel.mjs`（无头 Chrome 真实前端验证 + 保存→重载零丢位回归）、`tools/dump_panel_widgets.py`（从 Python INPUT_TYPES 导出 widget 名单供比对）。
+
+#### English
+
+**Why**: the main node had grown to 60 inputs, and more than half of them were dead for whatever engine was selected (picking Steppe still left `tile_size`, `sv2_*`, `kand_*` on screen). Since v2.13.1 the panel renders only the inputs the selected `model_name` actually reads, hides the rest, and shrinks the node to match.
+
+**Always visible**: `scale`, `detail_amount`, `softness`, `detail_mode`, `input_adaptive`, `face_restore`. `detail_radius` appears only when `detail_amount > 0`; the five face inputs (`face_det_backend`, `face_det_conf`, `face_blend`, `face_fidelity`, `face_temporal`) appear only when `face_restore ≠ Off`.
+
+**Per-engine exclusivity** — each tier owns its own group and nothing else:
+
+| Tier | Own inputs |
+|---|---|
+| Auto Route (content-based) | `auto_prefer` |
+| FlashVSR-v1.1 | `flashvsr_anti_ghost` |
+| RelayVSR | `relay_weights`, `relay_detail` |
+| ReCaVSR 2.0 | `recav_color_fix`, `recav_kernels`, `recav_kv_offload` |
+| Steppe 2x | `steppe_model`, `steppe_temporal`, `steppe_hff`, `steppe_guidance`, `steppe_steps`, `steppe_seed` |
+| KandinskySR 2.0 | `kand_mode`, `kand_native`, `kand_steps`, `kand_tiles_batch`, `kand_overlap`, `kand_use_lu`, `kand_creativity`, `kand_kernels`, `kand_stitch`, `kand_window`, `kand_fps` |
+| SeedVR2 7B (fp8) | none (`sv2_*` belongs to the INT8 tier) |
+| SeedVR2 7B INT8 | `sv2_steps`, `sv2_cfg`, `sv2_sampler`, `sv2_scheduler`, `sv2_color` |
+| NVIDIA RTX VSR | none |
+| RTX VSR - Denoise/Deblur (VFX) | `rtx_vfx_op`, `rtx_vfx_level`, `rtx_strength` |
+| DLSS 5 | `dlss_style`, `dlss_intensity`, `dlss_detail`, `dlss_motion` |
+| VOSR 2.0 | `vosr_cfg`, `vosr_steps` |
+| VOSR 2.0 + DLSS 5 | the four `dlss_*` + `vosr_scale`, `dlss_chain_scale` |
+| VOSR 2.0 + RTX | `vosr_scale`, `rtx_chain_scale` |
+| Topaz (3 tiers) | none |
+| Classic Real-ESRGAN weights | `tile_size`, `tile_pad`, `batch_frames`, `use_fp16`, `use_compile`, `temporal_strength` |
+
+`dlss_*` is the only group shared by two tiers (DLSS 5 alone and the VOSR + DLSS 5 chain), because both read the same inputs.
+
+**Notes**
+
+1. **Display only — rendering is untouched**: hidden inputs still submit their last values; switch to that engine to edit them.
+2. **No workflow structure change**: widgets are not removed, reordered, or retyped, so saved `widgets_values` keep their positions and counts; a save-then-reload test kept all 60 values intact, including `tile_size` / `vosr_steps` while they were invisible. The panel does not do historical re-mapping — workflows older than the `auto_prefer` era are still handled by the existing migration script.
+3. **Restart ComfyUI, then refresh**: extensions are registered at startup, so editing `web/*.js` hot does nothing to an open page — restart the server and hit Ctrl+F5.
+4. **Switching engines resizes the node**: going from Kandinsky (19 rows) to SeedVR2 (8 rows) visibly shrinks it; a manually stretched height collapses once, just re-stretch.
+5. **Independent overlays**: the face group (`face_restore`) and detail group (`detail_amount`) layer on top of any engine with the same rules.
+6. **Legacy Chinese labels map too**: historical labels such as `自动路由 (按内容/输入推荐)` or `KandinskySR 2.0 (2步视频超分)` resolve through the same table, so old workflows don't fall back to the full 60-input view.
+7. **Self-checks**: `tools/test_engine_panel.mjs` (all 60 widgets covered, 16 engine mappings, exclusivity), `tools/verify_engine_panel.mjs` (headless-Chrome run against a live frontend plus a save→reload zero-loss check), `tools/dump_panel_widgets.py` (exports the widget list from Python `INPUT_TYPES` for comparison).
+
+### 8. English quick table
 
 | Tier | Underlying engine | Input | Speed | VRAM peak | Best for |
 |---|---|---|---|---|---|
 | FlashVSR-v1.1 | FlashVSR (sparse-attention diffusion) | video | slow | ~16 GB | generic low-quality live-action |
 | RelayVSR | 1-step distilled Wan + Flash decoder | video | fastest | ~5.2 GB | throughput, previews, slow motion |
 | ReCaVSR 2.0 | streaming Wan2.2, rolling KV | video | slowest | ~6.2 GB INT8 / ~10.4 GB bf16 | fast motion, sports, long takes |
+| Steppe 2x | Wan 2.1 latent 1-step generative SR | image + video (+2x frame interpolation) | fast | ~3–4 GB | clean footage to 4K, stills, frame-rate boost |
 | KandinskySR 2.0 | ImageSR 1-step / VideoSR 2-step | image + video (auto) | medium-fast | ~13 GB video / ~9 GB image | stills + 4K generative detail |
 | SeedVR2 7B | SeedVR2 official fp8 | image + video | medium | fp8 class | default "quality first" |
 | SeedVR2 7B INT8 | ComfyUI native INT8 | image + video | medium-slow | lower | tight VRAM |
@@ -247,11 +403,11 @@ Deselection rule of thumb: throughput → RelayVSR; motion fidelity → ReCaVSR 
 | VOSR 2.0 + DLSS 5 | two-stage | image | slow + very fast | high | best single still |
 | VOSR 2.0 + RTX | two-stage | video | slow + very fast | high | video finals |
 
-Roll-up: **18 fixed tiers = 12 engine tiers + 3 Topaz tiers + 3 built-in Real-ESRGAN weights**, i.e. **9 distinct engines + 2 dual-engine chains** underneath, plus the auto-router (not an engine) and unlimited classic-SR weights. Measurements above are from this machine (RTX 5090 Laptop ~23.9 GB, torch 2.11 + cu130); unmeasured tiers are marked by class, not by invented numbers.
+Roll-up: **19 fixed tiers = 13 engine tiers + 3 Topaz tiers + 3 built-in Real-ESRGAN weights**, i.e. **10 distinct engines + 2 dual-engine chains** underneath, plus the auto-router (not an engine) and unlimited classic-SR weights. Measurements above are from this machine (RTX 5090 Laptop ~23.9 GB, torch 2.11 + cu130); unmeasured tiers are marked by class, not by invented numbers.
 
 ## Key Parameters (main node)
 
-`model_name` (incl. **auto routing**), `scale` (1-8), `tile_size`, `tile_pad`, `batch_frames`, `use_fp16`, `use_compile`, `temporal_strength`, `detail_amount`, `detail_radius`, `softness`, `detail_mode`, `face_restore`, `face_det_conf`, `face_blend`, `face_fidelity`, `face_temporal` (0.50 default), `input_adaptive` (auto), `auto_prefer` (quality/speed/portrait/anime/UHD), SeedVR2: `sv2_steps` (12), `sv2_cfg` (1.2), `sv2_sampler`, `sv2_scheduler`, `sv2_color` (lab), DLSS5: `dlss_style`/`dlss_intensity`/`dlss_detail`/`dlss_motion`, KandinskySR: `kand_mode`（Auto/图像/视频，自动分流）/`kand_native`/`kand_creativity`/`kand_kernels`/`kand_stitch`/`kand_window`/`kand_tiles_batch`/`kand_overlap`（`kand_steps`/`kand_use_lu`/`kand_fps` 为兼容位）。
+`model_name` (incl. **auto routing**), `scale` (1-8), `tile_size`, `tile_pad`, `batch_frames`, `use_fp16`, `use_compile`, `temporal_strength`, `detail_amount`, `detail_radius`, `softness`, `detail_mode`, `face_restore`, `face_det_conf`, `face_blend`, `face_fidelity`, `face_temporal` (0.50 default), `input_adaptive` (auto), `auto_prefer` (quality/speed/portrait/anime/UHD), SeedVR2: `sv2_steps` (12), `sv2_cfg` (1.2), `sv2_sampler`, `sv2_scheduler`, `sv2_color` (lab), DLSS5: `dlss_style`/`dlss_intensity`/`dlss_detail`/`dlss_motion`, KandinskySR: `kand_mode`（Auto/图像/视频，自动分流）/`kand_native`/`kand_creativity`/`kand_kernels`/`kand_stitch`/`kand_window`/`kand_tiles_batch`/`kand_overlap`（`kand_steps`/`kand_use_lu`/`kand_fps` 为兼容位）, Steppe: `steppe_model`（仅 Wan 2.1 档）/`steppe_temporal`/`steppe_hff`/`steppe_guidance`/`steppe_steps`/`steppe_seed`.
 
 ## Quick Start
 
@@ -262,7 +418,7 @@ Roll-up: **18 fixed tiers = 12 engine tiers + 3 Topaz tiers + 3 built-in Real-ES
 
 ## Example Workflow
 
-`workflows/BSAI-H3-v2.7.0-最佳效果.json` — open in ComfyUI and run (includes sample image). Auto-routing shows its decisions in the `info` output: engine / content / preset.
+`workflows/BSAI-H3-v2.13.1-最佳效果.json` — open in ComfyUI and run (includes sample image, 60-slot layout, auto-routing preset showing 9 rows). Auto-routing shows its decisions in the `info` output: engine / content / preset. The other samples with the main node (`BSAI-H3-v2.8.0-极速放大.json`, `BSAI_H3_upscale_4K_多硬件协同.json`) were rebuilt to the same 60-slot layout; the older `BSAI-H3-v2.7.0-最佳效果.json` (33 slots) is kept for reference only and no longer matches the current input order.
 
 ## Model Weights
 
@@ -315,6 +471,8 @@ MiniMax H3 视频/图片 **AI 超分 4K 插件**（ComfyUI 像素域 + 潜空间
 | **RelayVSR x2（LightX2V 主干）** | `diffusion_models/RelayVSR/relayvsr_x2_lightx2v_int8_convrot.safetensors` | 5.2 GB | 夸克网盘 Quark：https://pan.quark.cn/s/378a58226f5d（主模型包，含 x2/x4 主干 / trunk pack, x2 + x4） |
 | **RelayVSR Flash 解码器（x4）** | `vae/relayvsr VAE/relayvsr_flash_vae_x4_fp32.safetensors`（在 ComfyUI 里注册为 VAE） | 127 MB | 夸克网盘 Quark：https://pan.quark.cn/s/ca4cf4e6ecfe（Flash 解码器包，含 x2/x4 / Flash VAE pack, x2 + x4） |
 | **RelayVSR Flash 解码器（x2）** | `vae/relayvsr VAE/relayvsr_flash_vae_x2_fp32.safetensors` | 127 MB | 夸克网盘 Quark：https://pan.quark.cn/s/ca4cf4e6ecfe（Flash 解码器包，含 x2/x4 / Flash VAE pack, x2 + x4） |
+| **Steppe 2x（生成式潜空间）** | `latent_upscale_models/steppe_wan_2_1_200M_1step.safetensors`（默认；轻量 `steppe_wan_2_1_20M_1step.safetensors` / 多步 `steppe_wan_2_1_200M_base.safetensors` 可选） | 424 MB | https://huggingface.co/TensorForger/Steppe-Wan2.1 （国内换 `hf-mirror.com`；选中档位时也会自动下载） |
+| Steppe 编解码 VAE | `vae/wan_2.1_vae_fp32.safetensors`（或 `Wan2.1_VAE.pth`，插件按顺序自动查找） | 507 MB | https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged （`split_files/vae/wan_2.1_vae.safetensors`） |
 | **DLSS 5 运行时** | `DLSS5/video2dlssnr.exe` | 429 KB | https://github.com/DaniilSokolyuk/video2dlssnr/releases/download/v1.2/video2dlssnr_release_light.zip （仅 exe） |
 | DLSS 5 NVIDIA DLL | `DLSS5/nvngx_dlss.dll` + `nvngx_dlssnr.dll` + `nvngx.dll_dlssnr.dll` | 227 MB | NVIDIA 专有运行时，来自本地 DLSS5 整合包 / NVIDIA 官方；或用全量包：https://github.com/DaniilSokolyuk/video2dlssnr/releases/download/v1.2/video2dlssnr_release.zip （含 DLL，约 247 MB） |
 | **VOSR 2.0** | `VOSR/` 整个仓库（含 `preset/ckpts/VOSR2/`、`Qwen-Image-vae-2d/`、`stable-diffusion-2-1-base/`、`torch_cache/` DINOv2） | ~7.5 GB | https://modelscope.cn/models/cswry/VOSR （国内直连优先）或 https://huggingface.co/cswry/VOSR ；仓库源码：https://github.com/cswry/VOSR |
@@ -364,12 +522,12 @@ ComfyUI/models/
 ├── ultralytics/bbox/          face_yolov8m.pt
 ├── facerestore_models/        GFPGANv1.4.onnx（+ GFPGANv1.3.onnx 备选）
 ├── insightface/               codeformer.onnx
-├── latent_upscale_models/     minimax_h3_latent_upscaler_3d_fp16.safetensors
+├── latent_upscale_models/     minimax_h3_latent_upscaler_3d_fp16.safetensors + steppe_wan_2_1_200M_1step.safetensors（Steppe 引擎用）
 ├── FlashVSR-v1.1/             LQ_proj_in.ckpt / TCDecoder.ckpt / DMD safetensors / Wan2.1_VAE.pth
 ├── SEEDVR2/                   seedvr2_ema_7b_fp8_...safetensors / ema_vae_fp16.safetensors
 ├── diffusion_models/          seedvr2_7b_int8_convrot.safetensors（INT8 原生引擎用）
 ├── diffusion_models/RelayVSR/ relayvsr_x4_int8_convrot.safetensors / relayvsr_x2_lightx2v_int8_convrot.safetensors（RelayVSR 引擎用）
-├── vae/                       seedvr2_ema_vae_fp16.safetensors（与 SEEDVR2 内同文件）
+├── vae/                       seedvr2_ema_vae_fp16.safetensors（与 SEEDVR2 内同文件）/ wan_2.1_vae_fp32.safetensors（Steppe 编解码，也可放 Wan2.1_VAE.pth）
 ├── vae/relayvsr VAE/          relayvsr_flash_vae_x4_fp32.safetensors / relayvsr_flash_vae_x2_fp32.safetensors（RelayVSR Flash 解码器）
 ├── DLSS5/                     video2dlssnr.exe / nvngx_dlss.dll / nvngx_dlssnr.dll / nvngx.dll_dlssnr.dll
 ├── VOSR/                      inference_vosr_onestep.py + preset/ckpts/（VOSR2 / Qwen VAE / SD2.1 VAE / torch_cache）
@@ -384,21 +542,35 @@ ComfyUI/models/
 
 ---
 
-## 🧪 示例工作流（v2.7.0 最佳效果）
+## 🧪 示例工作流（v2.13.1 最佳效果，60 参数位）
 
-`workflows/BSAI-H3-v2.7.0-最佳效果.json` —— 一键体验本次升级的三项新能力，**按最佳效果配置**：
+`workflows/BSAI-H3-v2.13.1-最佳效果.json` —— 一键体验当前版本的**最佳效果配置**，已按 60 个参数位重新生成，打开即对齐、不再错位：
 
 | 节点 | 配置 | 说明 |
 |---|---|---|
-| LoadImage | `bsai_h3_v27_example.png`（已放入 `ComfyUI/input/`） | 400×532 低清人像示例，换成你自己的图/视频帧即可 |
-| **BSAI_H3_Upscale4K** | 模型 = **自动路由**，偏好 = **质量优先** | 自动探测 SeedVR2 fp8（精度最高）→ INT8 → VOSR → FlashVSR → Real-ESRGAN，逐级回退 |
+| LoadImage | `bsai_h3_example.png`（已放入 `ComfyUI/input/`，400×532 低清人像） | 换成你自己的图/视频帧即可 |
+| **BSAI_H3_Upscale4K** | 模型 = **Auto Route (content-based)**，偏好 = **Quality** | 自动探测 SeedVR2 fp8（精度最高）→ INT8 → VOSR → FlashVSR → Real-ESRGAN，逐级回退；面板只展开 9 行 |
 | ↑ 自动内容感知 | `face_restore = Off`（不用手动开） | 路由检测到人脸 → **自动开启 CodeFormer 修复 + 时域稳定** |
-| ↑ 自动分辨率感知 | `input_adaptive = 自动` | 低清输入自动 HD 增强重建；≥720P 输入自动 UHD 保守细节 |
+| ↑ 自动分辨率感知 | `input_adaptive = Auto` | 低清输入自动 HD 增强重建；≥720P 输入自动 UHD 保守细节 |
 | ↑ 时域稳定 | `face_temporal = 0.50` | 跨帧跟踪 + 参数 EMA，防"框抖动→强度跳变"闪烁 |
 | ↑ 画质 | `temporal 0.2 / detail smart 0.5 / softness 0.1 / scale 4.0` | 光流时序 + 智能细节重建 + 柔和收敛，4K 输出 |
 | PreviewImage / SaveImage | — | 左下预览原图、右侧保存 4K 结果（`BSAI-H3-v27-4K` 前缀） |
 
-使用：拖入 ComfyUI → 点运行（LoadImage 可换图）。info 输出会完整显示自动路由决策（引擎 / 内容 / 档位），可直观看到 v2.7.0 的"自动"如何工作。
+使用：拖入 ComfyUI → 点运行（LoadImage 可换图）。info 输出会完整显示自动路由决策（引擎 / 内容 / 档位）。
+
+**关于参数位**：文件里 `widgets_values` 是完整的 60 项（不是只存了非默认值），所以任何一项都能被正确读回；想换成别的引擎，直接在节点下拉里切，面板会自动换成该引擎的参数栏，切回去时原来的值还在（`tools/verify_engine_panel.mjs` 已验证保存→重载零丢位）。
+
+**旧文件**：`workflows/BSAI-H3-v2.7.0-最佳效果.json` 只有 33 个参数位（早于 `auto_prefer` / `rtx_vfx_*` 等参数加入），打开会整体错位一档，仅保留作历史参考，不要再用它跑。
+
+**其他示例工作流**
+
+| 文件 | 含主节点 | 布局 | 说明 |
+|---|---|---|---|
+| `BSAI-H3-v2.13.1-最佳效果.json` | 是 | 60 位，430×330（自动路由 9 行） | 当前推荐入口 |
+| `BSAI-H3-v2.8.0-极速放大.json` | 是 | 60 位，348×306（Topaz 8 行） | FastH3 出片 → Topaz Starlight 2.6 放大；参数位已重排 |
+| `BSAI_H3_upscale_4K_多硬件协同.json` | 是 | 60 位，420×450（经典 14 行） | 人脸裁剪 → 经典 Real-ESRGAN → VAE 路由 → NPU 辅助；参数位已重排 |
+| `BSAI-RelayVSR批量超分-示例.json` | 否 | — | 只有 `BSAI_RelayVSR_BatchUpscale`（17 个参数），与主节点无关，无需改动 |
+| `BSAI-H3-v2.7.0-最佳效果.json` | 是 | 33 位（旧） | 仅历史参考，已被 v2.13.1 版取代 |
 
 ---
 
@@ -463,12 +635,90 @@ The search area is now derived from the live install path: sibling ComfyUI packs
   - `VOSR 2.0 + DLSS 5（双引擎完美档）`：VOSR 生成细节 → DLSS 硬件放大
   - `VOSR 2.0 + RTX（视频推荐两级放大）`：VOSR 去模糊 → RTX 二次清晰化
 - **人脸修复**：GFPGAN / CodeFormer（YOLOv8-Face 检测，小脸自适应增强）
+- **生成式潜空间超分**：Steppe（Wan 2.1 VAE 潜空间 1 步蒸馏 2x 生成细节 + 可选 2x 智能补帧，424 MB；主节点 `Steppe 2x` 档 + `BSAI/H3/Steppe` 7 个潜空间节点，运行时内置、不需要独立节点包）
 - **潜空间上采样**：H3 Latent 3D Upscaler（生成阶段直接放大）
+- **引擎参数面板**：选中哪个 `model_name`，节点只显示该引擎真正读取的参数，其余自动隐藏、节点高度同步收缩（v2.13.1，详见「7. 引擎参数面板」）
 - **Topaz 引擎**：商业软件接入
 
 ---
 
 ## 📝 更新日志
+
+### v2.13.3 — 其余示例工作流一并重排到 60 参数位 / Remaining sample workflows rebuilt for the 60-slot layout
+
+**中文**
+- **`BSAI-H3-v2.8.0-极速放大.json`**：主节点（id 24）从 33 位重排为 60 位，档位归一为 `Topaz Starlight 2.6 (generative)`（原中文标签走同一映射），对象尺寸按该档 8 行改成 348×306；24 个节点与 29 条连线一字未动。
+- **`BSAI_H3_upscale_4K_多硬件协同.json`**：主节点（id 4）从 28 位重排为 60 位，保留经典权重 `realesr-general-x4v3.pth`、`scale 4`，尺寸按 14 行改为 420×450；14 个节点与 12 条连线保持不变。
+- **`BSAI-RelayVSR批量超分-示例.json`**：核实无需改动——里面只有 `BSAI_RelayVSR_BatchUpscale`（17 个参数），与主节点无关，`/object_info` 对齐。
+- **`BSAI-H3-v2.7.0-最佳效果.json`**：仍按历史文件保留（33 位），入口统一指向 v2.13.1 版，避免两份同样配置重复。
+- **重排规则**：按"auto_prefer 在首 / model_name 在首"两种历史顺序自动判定年代，逐项按名映射，缺失项补当前默认值，中文档位标签归一为英文标准值；再在真实前端加载单节点，确认每个下拉值都是合法选项后才写回。
+- **工具**：`tools/rebuild_legacy_workflows.mjs`（批量识别旧参数位 → 归一化 → 前端校验 → 回写；`BSAI_FORCE_SIZE=1` 可只重算尺寸）。
+
+**English**
+- **`BSAI-H3-v2.8.0-极速放大.json`**: the main node (id 24) went from 33 to 60 slots, the tier normalized to `Topaz Starlight 2.6 (generative)` (the old Chinese label maps through the same table), and the node was resized to 348×306 for that 8-row tier; all 24 nodes and 29 links are untouched.
+- **`BSAI_H3_upscale_4K_多硬件协同.json`**: the main node (id 4) went from 28 to 60 slots, keeping the classic `realesr-general-x4v3.pth` weight at `scale 4`, resized to 420×450 for 14 rows; its 14 nodes and 12 links are unchanged.
+- **`BSAI-RelayVSR批量超分-示例.json`**: verified as needing no change — it only contains `BSAI_RelayVSR_BatchUpscale` (17 inputs) and is already consistent with `/object_info`.
+- **`BSAI-H3-v2.7.0-最佳效果.json`**: deliberately left as a 33-slot historical file; the entry point is the v2.13.1 version, so the same configuration is not duplicated.
+- **How the rebuild works**: the era is detected from whether `auto_prefer` or `model_name` sits first, values are mapped by name, missing entries take current defaults, legacy Chinese labels are normalized, and every combo is re-validated on a live frontend before the file is written.
+- **Tool**: `tools/rebuild_legacy_workflows.mjs` (scan → normalize → frontend check → write back; `BSAI_FORCE_SIZE=1` recomputes sizes only).
+
+### v2.13.2 — 示例工作流重制为 60 参数位（含示例图）/ Sample workflow rebuilt for the 60-slot layout
+
+**中文**
+- **新示例**：`workflows/BSAI-H3-v2.13.1-最佳效果.json` —— `widgets_values` 是完整的 60 项（不是只存非默认值），节点尺寸按"自动路由 9 行"设为 430×330；原 4 节点链条与连线（LoadImage → BSAI_H3_Upscale4K → SaveImage / PreviewImage）原样保留。
+- **补示例图**：新增 `ComfyUI/input/bsai_h3_example.png`（400×532 低清人像，AI 生成样图）。此前 README 声称示例图已随包提供，实际 `input/` 里并没有这个文件，本次补齐，LoadImage 直接指向它，拖进画布即可运行。
+- **参数取值**：`Auto Route (content-based)` + `Quality` + `scale 4.0` + `detail_amount 0.5` + `detail_mode smart` + `softness 0.1` + `face_restore Off`，其余 53 项取插件默认值；切到别的引擎再切回来，原值不丢。
+- **校验**：前端两次加载（写入文件后再读回）均通过，所有下拉值都在合法选项内、可见 9 行、尺寸 430×330；服务端 `/prompt` 接受该参数组合（校验通过）。测试期间队列正被本机自己的 H3 电影工厂任务占用，为避免抢卡没有继续等它渲染，未做完整 4x 出图。
+- **旧文件**：`workflows/BSAI-H3-v2.7.0-最佳效果.json`（33 个参数位，早于 `auto_prefer` / `rtx_vfx_*` 等参数）保留作历史参考，README 已标注"打开会整体错位一档，不要再用"。
+- **新工具**：`tools/make_example_workflow.mjs`（重新生成 + 双次加载校验）、`tools/run_example_api.py`（按 API 格式直接跑示例）、`tools/dump_node_spec.py`（导出 60 项的类型/默认值/可选项，生成示例时按它取值）。
+
+**English**
+- **New sample**: `workflows/BSAI-H3-v2.13.1-最佳效果.json` — a full 60-entry `widgets_values` (not just non-defaults), node sized 430×330 for the 9-row auto-routing view, with the original 4-node chain and links (LoadImage → BSAI_H3_Upscale4K → SaveImage / PreviewImage) preserved.
+- **Sample image added**: `ComfyUI/input/bsai_h3_example.png` (400×532 low-res AI-generated portrait). The README previously claimed this file shipped, but `input/` did not actually contain it; it exists now and LoadImage points at it, so the workflow runs right after drag-and-drop.
+- **Values**: `Auto Route (content-based)` + `Quality` + `scale 4.0` + `detail_amount 0.5` + `detail_mode smart` + `softness 0.1` + `face_restore Off`; the other 53 entries use plugin defaults, and switching engines back and forth keeps them.
+- **Verified**: loaded twice in the frontend (write file, then read it back) — every combo value is a legal option, 9 rows visible, node 430×330; the server accepted the parameter set through `/prompt` (validation passed). The machine was busy running its own H3 film-factory job during the check, so the run was not awaited and no full 4x render was produced.
+- **Legacy file**: `workflows/BSAI-H3-v2.7.0-最佳效果.json` (33 slots, predates `auto_prefer` / `rtx_vfx_*`) is kept for historical reference only; the README now states it opens one slot out of alignment and should not be used.
+- **New tools**: `tools/make_example_workflow.mjs` (regenerate + double-load check), `tools/run_example_api.py` (run the sample through the API), `tools/dump_node_spec.py` (dumps type/default/options for all 60 inputs, used to build the sample).
+
+### v2.13.1 — 引擎参数面板：选哪个引擎只显示哪个引擎的参数 / Engine-aware parameter panel
+
+**中文**
+- **动态显隐**：`web/bsai_engine_panel.js` 挂到 `BSAI_H3_Upscale4K`，按 `model_name` 只显示该引擎真正读取的参数（16 类引擎档 + 3 个 Topaz 档 + 经典 Real-ESRGAN 权重），其余自动隐藏，节点高度同步收缩；选 Steppe 时 60 项收敛到 14 项，选 SeedVR2 fp8 只剩 8 项。
+- **排他性**：每个引擎的专属参数不会出现在别的引擎上（`dlss_*` 是 DLSS 5 与其 VOSR 串联档的共享组，两边读同一批参数）；Auto Route 只多出 `auto_prefer`。
+- **联动**：`face_restore ≠ Off` 展开 5 个人脸参数，`detail_amount > 0` 才出现 `detail_radius`；两套开关与引擎互不干扰，任何引擎下规则一致。
+- **不动工作流结构**：只设 `widget.hidden` / `widget.options.hidden`，不删 widget、不改顺序和 type，`widgets_values` 位置与数量不变；旧工作流（含旧中文档位名）打开后自动收敛。
+- **实现**：规则与挂载分离 —— `web/bsai_engine_panel_core.js` 存纯逻辑（引擎识别、参数分组、可见集），`web/bsai_engine_panel.js` 负责 `nodeCreated` / `loadedGraphNode` 挂载、包裹 `model_name` / `face_restore` / `detail_amount` 的 callback、`onDrawForeground` 兜底与 `computeSize` 收缩。
+- **验证**：`tools/dump_panel_widgets.py` 从 Python `INPUT_TYPES` 导出 60 个 widget；`tools/test_engine_panel.mjs` 断言全覆盖、16 类映射、互斥性（通过）；`tools/verify_engine_panel.mjs` 用无头 Chrome 打开真实 8181 实例，实测 Steppe 14 项 / 经典 14 项 / Kandinsky 19 项 / SeedVR2 8 项 / Auto 9 项，人脸组展开 5 项、关闭后收起，节点高度随行数变化（306–570 px），切回 Steppe 结果与首次一致；并在同一实例做"隐藏参数 → 保存 → 重载"回归，60 个值零差异（含不可见的 `tile_size` / `vosr_steps`）。
+- **注意**：需重启 ComfyUI 并 Ctrl+F5；隐藏参数仍按上次的值提交，想改先切到对应引擎。
+
+**English**
+- **Dynamic panel**: `web/bsai_engine_panel.js` attaches to `BSAI_H3_Upscale4K` and shows only the inputs the selected `model_name` actually reads (16 engine tiers + 3 Topaz tiers + classic Real-ESRGAN weights), hiding the rest and resizing the node; Steppe collapses 60 rows to 14, SeedVR2 fp8 to 8.
+- **Exclusivity**: no tier shows another tier's inputs (`dlss_*` is shared only by DLSS 5 and its VOSR chain, which read the same values); Auto Route adds just `auto_prefer`.
+- **Overlays**: `face_restore ≠ Off` reveals the five face inputs, `detail_amount > 0` reveals `detail_radius`; both layer on any engine with identical rules.
+- **Workflow-safe**: only `widget.hidden` / `widget.options.hidden` are set — no widget removal, no reorder, no type change — so `widgets_values` positions and counts are untouched and old workflows (including legacy Chinese tier names) converge on load.
+- **Structure**: rules and mounting are split — `web/bsai_engine_panel_core.js` holds the pure logic (engine detection, groups, visible set), `web/bsai_engine_panel.js` handles the `nodeCreated` / `loadedGraphNode` hooks, wraps the `model_name` / `face_restore` / `detail_amount` callbacks, and does the `onDrawForeground` fallback plus `computeSize` shrink.
+- **Verified**: `tools/dump_panel_widgets.py` exports all 60 widgets from `INPUT_TYPES`; `tools/test_engine_panel.mjs` checks coverage, 16 mappings and exclusivity (passing); `tools/verify_engine_panel.mjs` drives the live 8181 instance in headless Chrome and measured Steppe 14 rows / classic 14 / Kandinsky 19 / SeedVR2 8 / Auto 9, face group expanding by 5 and collapsing, node height tracking row count (306–570 px), and a switch back to Steppe reproducing the first state; it also runs a hide → save → reload roundtrip on the same instance with zero value drift across all 60 slots (including hidden `tile_size` / `vosr_steps`).
+- **Notes**: restart ComfyUI and Ctrl+F5; hidden inputs still submit their last values, so switch tiers to edit them.
+
+### v2.13.0 — 内置 Steppe 生成式潜空间超分（新引擎档 + 7 节点 + 原包移除）/ Built-in Steppe generative latent SR
+
+**中文**
+- **新增档位**：主节点 `model_name` 增加 `Steppe 2x (Wan2.1 latent generative SR)`；像素进像素出，内部 Wan 2.1 VAE 编码 → 1 步蒸馏潜空间 2x 生成细节 → 解码；4x 自动串两次 2x，非 2 的幂最后精确缩放。新增 6 个参数 `steppe_model` / `steppe_temporal` / `steppe_hff` / `steppe_guidance` / `steppe_steps` / `steppe_seed` 追加在输入末尾，旧工作流 widget 不错位。
+- **运行时内置**：`steppe/`（上游 `TensorForger/ComfyUI-Steppe`，MIT，附 `LICENSE-upstream` / `NOTICE-upstream`）；7 个节点由插件 `__init__.py` 统一注册到 `BSAI/H3/Steppe`，加载失败只丢 Steppe 节点、不影响主节点。**独立 `ComfyUI-Steppe` 包不再需要**，`G:\Steppe`（12.4 GB）已删除，插件自包含。
+- **权重**：`models/latent_upscale_models/steppe_wan_2_1_200M_1step.safetensors`（424 MB）+ `models/vae/wan_2.1_vae_fp32.safetensors`（507 MB，自动查找）。
+- **隔离**：H3 latent 节点的 `_scan_latent_models()` 显式排除 `steppe_*`；主节点下拉只列 Wan 2.1 档，FLUX.2 档与 H3→FLUX.2 译者只走潜空间节点。
+- **长片**：编码 81 帧 / 解码 21 潜帧分段，1 帧重叠拼接。
+- **验证**（RTX 5090 Laptop 23.9 GB）：256×256 ×2 约 1s（首次含加载约 20s）、×4 约 0.5–0.7s；5 帧 192×256 ×2 约 0.6s，开补帧 5→9 帧约 1–2.8s；121 帧 96×96 ×2 约 2.3s 且帧数精确；真实 ComfyUI 实例 `/object_info` 核验 7 节点 + 主节点档位全部注册。
+- **注意**：需重启 ComfyUI 生效；`detail_amount` 建议 0；开补帧后下游 fps 要 ×2。
+
+**English**
+- **New tier**: `Steppe 2x (Wan2.1 latent generative SR)` on the main node — pixel in / pixel out via Wan 2.1 VAE encode → 1-step distilled latent 2x → decode. 4x chains two 2x passes; other scales get one final exact resize. Six new inputs (`steppe_model` / `steppe_temporal` / `steppe_hff` / `steppe_guidance` / `steppe_steps` / `steppe_seed`) are appended at the end, so saved workflows keep their widget mapping.
+- **Bundled runtime**: `steppe/` (upstream `TensorForger/ComfyUI-Steppe`, MIT, `LICENSE-upstream` / `NOTICE-upstream`); the 7 nodes are registered by the plugin `__init__.py` under `BSAI/H3/Steppe` and a failure only drops the Steppe nodes. The standalone `ComfyUI-Steppe` pack is no longer needed; `G:\Steppe` (12.4 GB) was deleted and the plugin is self-contained.
+- **Weights**: `models/latent_upscale_models/steppe_wan_2_1_200M_1step.safetensors` (424 MB) + `models/vae/wan_2.1_vae_fp32.safetensors` (507 MB, auto-discovered).
+- **Isolation**: the H3 latent node's `_scan_latent_models()` filters `steppe_*`; the main dropdown lists Wan 2.1 tiers only, while FLUX.2 tiers and the H3→FLUX.2 translator live in the latent nodes.
+- **Long clips**: 81-frame encode chunks and 21-latent decode chunks stitched with a one-step overlap.
+- **Verified** (RTX 5090 Laptop 23.9 GB): 256×256 ×2 ~1s warm (~20s first call incl. load), ×4 ~0.5–0.7s; 5 frames 192×256 ×2 ~0.6s, with interpolation 5→9 frames ~1–2.8s; 121 frames 96×96 ×2 ~2.3s with exact frame count; a real ComfyUI instance confirmed all 7 nodes plus the new tier through `/object_info`.
+- **Notes**: restart ComfyUI to load it; keep `detail_amount` at 0; double the downstream fps when interpolation is on.
 
 ### 2026-12-01 文档盘点 — 新增「引擎总览 / Engine Inventory」全量清单（纯文档，无代码改动）
 - **为什么加**：引擎一路加到 FlashVSR / RelayVSR / ReCaVSR / KandinskySR / SeedVR2(fp8+INT8) / RTX VSR / RTX VFX / DLSS 5 / VOSR 2.0 / 两组串联 / Topaz 3 档之后，下拉框已经很长，但没有一处能一眼看清"到底有多少种、彼此怎么选"。

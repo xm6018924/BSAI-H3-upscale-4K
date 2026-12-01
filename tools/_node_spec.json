@@ -1,0 +1,513 @@
+{
+  "order": [
+    "auto_prefer",
+    "model_name",
+    "scale",
+    "tile_size",
+    "tile_pad",
+    "batch_frames",
+    "use_fp16",
+    "use_compile",
+    "temporal_strength",
+    "detail_amount",
+    "detail_radius",
+    "softness",
+    "face_restore",
+    "face_det_backend",
+    "face_det_conf",
+    "face_blend",
+    "face_fidelity",
+    "detail_mode",
+    "input_adaptive",
+    "face_temporal",
+    "dlss_style",
+    "dlss_intensity",
+    "dlss_detail",
+    "dlss_motion",
+    "rtx_vfx_op",
+    "rtx_vfx_level",
+    "rtx_strength",
+    "vosr_cfg",
+    "vosr_steps",
+    "vosr_scale",
+    "dlss_chain_scale",
+    "rtx_chain_scale",
+    "sv2_steps",
+    "sv2_cfg",
+    "sv2_sampler",
+    "sv2_scheduler",
+    "sv2_color",
+    "flashvsr_anti_ghost",
+    "relay_weights",
+    "relay_detail",
+    "recav_color_fix",
+    "recav_kernels",
+    "recav_kv_offload",
+    "kand_mode",
+    "kand_native",
+    "kand_steps",
+    "kand_tiles_batch",
+    "kand_overlap",
+    "kand_use_lu",
+    "kand_creativity",
+    "kand_kernels",
+    "kand_stitch",
+    "kand_window",
+    "kand_fps",
+    "steppe_model",
+    "steppe_temporal",
+    "steppe_hff",
+    "steppe_guidance",
+    "steppe_steps",
+    "steppe_seed"
+  ],
+  "fields": {
+    "auto_prefer": {
+      "type": "COMBO",
+      "options": [
+        "Quality",
+        "Speed",
+        "Portrait",
+        "Anime",
+        "UHD"
+      ],
+      "default": "Quality"
+    },
+    "model_name": {
+      "type": "COMBO",
+      "options": [
+        "Auto Route (content-based)",
+        "FlashVSR-v1.1 (diffusion video SR)",
+        "RelayVSR (one-step Wan VSR)",
+        "ReCaVSR 2.0 (streaming Wan2.2 VSR)",
+        "Steppe 2x (Wan2.1 latent generative SR)",
+        "KandinskySR 2.0 (auto image/video)",
+        "SeedVR2 7B (diffusion video SR)",
+        "SeedVR2 7B INT8 (native ComfyUI)",
+        "NVIDIA RTX Video Super Res",
+        "NVIDIA RTX VSR - Denoise/Deblur (VFX)",
+        "DLSS 5 (NVIDIA neural SR)",
+        "VOSR 2.0 (CVPR2026 generative SR)",
+        "VOSR 2.0 + DLSS 5 (dual-engine)",
+        "VOSR 2.0 + RTX (recommended 2-stage)",
+        "KandinskySR 2.0 (2-step video SR)",
+        "Topaz Starlight 2.6 (generative)",
+        "Topaz Astra (generative)",
+        "Topaz Wonder 3.5 (generative)",
+        "1xDeJPG_realplksr_otf.pth",
+        "1xSkinContrast-SuperUltraCompact.pth",
+        "4x-AnimeSharp.pth",
+        "4x-ClearRealityV1.pth",
+        "4x-UltraSharp.pth",
+        "4x-UltraSharpV2.safetensors",
+        "4xFaceUpDAT.pth",
+        "4xNomos8kDAT.pth",
+        "4x_NMKD-Superscale-SP_178000_G.pth",
+        "4x_NickelbackFS_72000_G.pth",
+        "4x_foolhardy_Remacri.pth",
+        "ESRGAN_4x.pth",
+        "OmniSR_X2_DIV2K.safetensors",
+        "OmniSR_X3_DIV2K.safetensors",
+        "OmniSR_X4_DIV2K.safetensors",
+        "RealESRGAN_x2plus.pth",
+        "RealESRGAN_x4plus.pth",
+        "RealESRGAN_x4plus_anime_6B.pth",
+        "realesr-general-x4v3.pth"
+      ],
+      "default": "Auto Route (content-based)"
+    },
+    "scale": {
+      "type": "FLOAT",
+      "default": 4.0,
+      "min": 1.0,
+      "max": 8.0
+    },
+    "tile_size": {
+      "type": "INT",
+      "default": 0,
+      "min": 0,
+      "max": 2048
+    },
+    "tile_pad": {
+      "type": "INT",
+      "default": 16,
+      "min": 0,
+      "max": 128
+    },
+    "batch_frames": {
+      "type": "INT",
+      "default": 4,
+      "min": 1,
+      "max": 128
+    },
+    "use_fp16": {
+      "type": "BOOLEAN",
+      "default": true
+    },
+    "use_compile": {
+      "type": "BOOLEAN",
+      "default": true
+    },
+    "temporal_strength": {
+      "type": "FLOAT",
+      "default": 0.2,
+      "min": 0.0,
+      "max": 0.8
+    },
+    "detail_amount": {
+      "type": "FLOAT",
+      "default": 0.5,
+      "min": 0.0,
+      "max": 1.5
+    },
+    "detail_radius": {
+      "type": "FLOAT",
+      "default": 1.8,
+      "min": 0.3,
+      "max": 8.0
+    },
+    "softness": {
+      "type": "FLOAT",
+      "default": 0.1,
+      "min": 0.0,
+      "max": 1.0
+    },
+    "face_restore": {
+      "type": "COMBO",
+      "options": [
+        "Off",
+        "GFPGANv1.4",
+        "CodeFormer",
+        "Small-Face (CodeFormer)"
+      ],
+      "default": "Off"
+    },
+    "face_det_backend": {
+      "type": "COMBO",
+      "options": [
+        "Auto",
+        "NPU Offload",
+        "GPU1 (YOLOv8)"
+      ],
+      "default": "Auto"
+    },
+    "face_det_conf": {
+      "type": "FLOAT",
+      "default": 0.15,
+      "min": 0.05,
+      "max": 0.95
+    },
+    "face_blend": {
+      "type": "FLOAT",
+      "default": 0.7,
+      "min": 0.1,
+      "max": 1.0
+    },
+    "face_fidelity": {
+      "type": "FLOAT",
+      "default": 0.6,
+      "min": 0.0,
+      "max": 1.0
+    },
+    "detail_mode": {
+      "type": "COMBO",
+      "options": [
+        "classic",
+        "smart"
+      ],
+      "default": "classic"
+    },
+    "input_adaptive": {
+      "type": "COMBO",
+      "options": [
+        "Auto",
+        "Off",
+        "UHD Conservative",
+        "HD Enhance"
+      ],
+      "default": "Auto"
+    },
+    "face_temporal": {
+      "type": "FLOAT",
+      "default": 0.5,
+      "min": 0.0,
+      "max": 1.0
+    },
+    "dlss_style": {
+      "type": "COMBO",
+      "options": [
+        "Cinematic",
+        "Default",
+        "Natural"
+      ],
+      "default": "Cinematic"
+    },
+    "dlss_intensity": {
+      "type": "FLOAT",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 2.0
+    },
+    "dlss_detail": {
+      "type": "FLOAT",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 2.0
+    },
+    "dlss_motion": {
+      "type": "BOOLEAN",
+      "default": true
+    },
+    "rtx_vfx_op": {
+      "type": "COMBO",
+      "options": [
+        "Denoise",
+        "Deblur"
+      ],
+      "default": "Denoise"
+    },
+    "rtx_vfx_level": {
+      "type": "COMBO",
+      "options": [
+        "LOW",
+        "MEDIUM",
+        "HIGH",
+        "ULTRA"
+      ],
+      "default": "LOW"
+    },
+    "rtx_strength": {
+      "type": "FLOAT",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 1.0
+    },
+    "vosr_cfg": {
+      "type": "FLOAT",
+      "default": 0.5,
+      "min": -2.0,
+      "max": 2.0
+    },
+    "vosr_steps": {
+      "type": "INT",
+      "default": 1,
+      "min": 1,
+      "max": 25
+    },
+    "vosr_scale": {
+      "type": "INT",
+      "default": 2,
+      "min": 2,
+      "max": 4
+    },
+    "dlss_chain_scale": {
+      "type": "INT",
+      "default": 2,
+      "min": 1,
+      "max": 3
+    },
+    "rtx_chain_scale": {
+      "type": "INT",
+      "default": 2,
+      "min": 1,
+      "max": 3
+    },
+    "sv2_steps": {
+      "type": "INT",
+      "default": 12,
+      "min": 1,
+      "max": 100
+    },
+    "sv2_cfg": {
+      "type": "FLOAT",
+      "default": 1.2,
+      "min": 0.0,
+      "max": 10.0
+    },
+    "sv2_sampler": {
+      "type": "COMBO",
+      "options": [
+        "euler",
+        "dpmpp_2m",
+        "dpmpp_2m_sde",
+        "ddim",
+        "uni_pc"
+      ],
+      "default": "euler"
+    },
+    "sv2_scheduler": {
+      "type": "COMBO",
+      "options": [
+        "normal",
+        "karras",
+        "simple",
+        "sgm_uniform"
+      ],
+      "default": "normal"
+    },
+    "sv2_color": {
+      "type": "COMBO",
+      "options": [
+        "lab",
+        "wavelet",
+        "adain",
+        "none"
+      ],
+      "default": "lab"
+    },
+    "flashvsr_anti_ghost": {
+      "type": "FLOAT",
+      "default": 0.4,
+      "min": 0.0,
+      "max": 1.0
+    },
+    "relay_weights": {
+      "type": "COMBO",
+      "options": [
+        "Auto (by scale)",
+        "x2 (LightX2V)",
+        "x4"
+      ],
+      "default": "Auto (by scale)"
+    },
+    "relay_detail": {
+      "type": "FLOAT",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 1.0
+    },
+    "recav_color_fix": {
+      "type": "COMBO",
+      "options": [
+        "none",
+        "adain",
+        "wavelet"
+      ],
+      "default": "none"
+    },
+    "recav_kernels": {
+      "type": "COMBO",
+      "options": [
+        "fast",
+        "exact"
+      ],
+      "default": "fast"
+    },
+    "recav_kv_offload": {
+      "type": "BOOLEAN",
+      "default": false
+    },
+    "kand_mode": {
+      "type": "COMBO",
+      "options": [
+        "Auto",
+        "图像",
+        "视频"
+      ],
+      "default": "Auto"
+    },
+    "kand_native": {
+      "type": "COMBO",
+      "options": [
+        "Auto",
+        "x2",
+        "x2.25",
+        "x4"
+      ],
+      "default": "Auto"
+    },
+    "kand_steps": {
+      "type": "INT",
+      "default": 2,
+      "min": 2,
+      "max": 10
+    },
+    "kand_tiles_batch": {
+      "type": "INT",
+      "default": 1,
+      "min": 1,
+      "max": 16
+    },
+    "kand_overlap": {
+      "type": "FLOAT",
+      "default": 0.2,
+      "min": 0.0,
+      "max": 0.9
+    },
+    "kand_use_lu": {
+      "type": "BOOLEAN",
+      "default": true
+    },
+    "kand_creativity": {
+      "type": "INT",
+      "default": 4,
+      "min": 0,
+      "max": 8
+    },
+    "kand_kernels": {
+      "type": "COMBO",
+      "options": [
+        "fast",
+        "exact"
+      ],
+      "default": "fast"
+    },
+    "kand_stitch": {
+      "type": "COMBO",
+      "options": [
+        "pixels",
+        "latent"
+      ],
+      "default": "pixels"
+    },
+    "kand_window": {
+      "type": "INT",
+      "default": 361,
+      "min": 17,
+      "max": 505
+    },
+    "kand_fps": {
+      "type": "FLOAT",
+      "default": 24.0,
+      "min": 1.0,
+      "max": 120.0
+    },
+    "steppe_model": {
+      "type": "COMBO",
+      "options": [
+        "steppe_wan_2_1_200M_1step.safetensors",
+        "steppe_wan_2_1_200M_base.safetensors",
+        "steppe_wan_2_1_20M_1step.safetensors"
+      ],
+      "default": "steppe_wan_2_1_200M_1step.safetensors"
+    },
+    "steppe_temporal": {
+      "type": "BOOLEAN",
+      "default": false
+    },
+    "steppe_hff": {
+      "type": "FLOAT",
+      "default": 0.9,
+      "min": -1.0,
+      "max": 1.0
+    },
+    "steppe_guidance": {
+      "type": "FLOAT",
+      "default": 1.0,
+      "min": 1.0,
+      "max": 8.0
+    },
+    "steppe_steps": {
+      "type": "INT",
+      "default": 0,
+      "min": 0,
+      "max": 200
+    },
+    "steppe_seed": {
+      "type": "INT",
+      "default": 0,
+      "min": 0,
+      "max": 18446744073709551615
+    }
+  }
+}

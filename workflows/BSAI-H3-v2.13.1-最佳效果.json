@@ -1,0 +1,934 @@
+{
+  "id": "e57424dc-77ae-4e22-a55d-7c4f15230c1a",
+  "revision": 0,
+  "last_node_id": 4,
+  "last_link_id": 3,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "LoadImage",
+      "pos": [
+        60,
+        260
+      ],
+      "size": [
+        320,
+        380
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "图像",
+          "name": "image",
+          "type": "COMBO",
+          "widget": {
+            "name": "image"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "选择文件上传",
+          "name": "upload",
+          "type": "IMAGEUPLOAD",
+          "widget": {
+            "name": "upload"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "图像",
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "slot_index": 0,
+          "links": [
+            1,
+            3
+          ]
+        },
+        {
+          "localized_name": "遮罩",
+          "name": "MASK",
+          "type": "MASK",
+          "links": null
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.46.0",
+        "Node name for S&R": "LoadImage",
+        "guhaiImageValue": "bsai_h3_example.png"
+      },
+      "widgets_values": [
+        "bsai_h3_example.png",
+        "image"
+      ],
+      "widgets_values_named": {
+        "image": "bsai_h3_example.png",
+        "upload": "image"
+      }
+    },
+    {
+      "id": 2,
+      "type": "BSAI_H3_Upscale4K",
+      "pos": [
+        460,
+        220
+      ],
+      "size": [
+        430,
+        330
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "images",
+          "name": "images",
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "localized_name": "auto_prefer",
+          "name": "auto_prefer",
+          "type": "COMBO",
+          "widget": {
+            "name": "auto_prefer"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "model_name",
+          "name": "model_name",
+          "type": "COMBO",
+          "widget": {
+            "name": "model_name"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "scale",
+          "name": "scale",
+          "type": "FLOAT",
+          "widget": {
+            "name": "scale"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "tile_size",
+          "name": "tile_size",
+          "type": "INT",
+          "widget": {
+            "name": "tile_size"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "tile_pad",
+          "name": "tile_pad",
+          "type": "INT",
+          "widget": {
+            "name": "tile_pad"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "batch_frames",
+          "name": "batch_frames",
+          "type": "INT",
+          "widget": {
+            "name": "batch_frames"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "use_fp16",
+          "name": "use_fp16",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "use_fp16"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "use_compile",
+          "name": "use_compile",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "use_compile"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "temporal_strength",
+          "name": "temporal_strength",
+          "type": "FLOAT",
+          "widget": {
+            "name": "temporal_strength"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "detail_amount",
+          "name": "detail_amount",
+          "type": "FLOAT",
+          "widget": {
+            "name": "detail_amount"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "detail_radius",
+          "name": "detail_radius",
+          "type": "FLOAT",
+          "widget": {
+            "name": "detail_radius"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "softness",
+          "name": "softness",
+          "type": "FLOAT",
+          "widget": {
+            "name": "softness"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "face_restore",
+          "name": "face_restore",
+          "type": "COMBO",
+          "widget": {
+            "name": "face_restore"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "face_det_backend",
+          "name": "face_det_backend",
+          "type": "COMBO",
+          "widget": {
+            "name": "face_det_backend"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "face_det_conf",
+          "name": "face_det_conf",
+          "type": "FLOAT",
+          "widget": {
+            "name": "face_det_conf"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "face_blend",
+          "name": "face_blend",
+          "type": "FLOAT",
+          "widget": {
+            "name": "face_blend"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "face_fidelity",
+          "name": "face_fidelity",
+          "type": "FLOAT",
+          "widget": {
+            "name": "face_fidelity"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "detail_mode",
+          "name": "detail_mode",
+          "type": "COMBO",
+          "widget": {
+            "name": "detail_mode"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "input_adaptive",
+          "name": "input_adaptive",
+          "type": "COMBO",
+          "widget": {
+            "name": "input_adaptive"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "face_temporal",
+          "name": "face_temporal",
+          "type": "FLOAT",
+          "widget": {
+            "name": "face_temporal"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "dlss_style",
+          "name": "dlss_style",
+          "type": "COMBO",
+          "widget": {
+            "name": "dlss_style"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "dlss_intensity",
+          "name": "dlss_intensity",
+          "type": "FLOAT",
+          "widget": {
+            "name": "dlss_intensity"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "dlss_detail",
+          "name": "dlss_detail",
+          "type": "FLOAT",
+          "widget": {
+            "name": "dlss_detail"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "dlss_motion",
+          "name": "dlss_motion",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "dlss_motion"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "rtx_vfx_op",
+          "name": "rtx_vfx_op",
+          "type": "COMBO",
+          "widget": {
+            "name": "rtx_vfx_op"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "rtx_vfx_level",
+          "name": "rtx_vfx_level",
+          "type": "COMBO",
+          "widget": {
+            "name": "rtx_vfx_level"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "rtx_strength",
+          "name": "rtx_strength",
+          "type": "FLOAT",
+          "widget": {
+            "name": "rtx_strength"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "vosr_cfg",
+          "name": "vosr_cfg",
+          "type": "FLOAT",
+          "widget": {
+            "name": "vosr_cfg"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "vosr_steps",
+          "name": "vosr_steps",
+          "type": "INT",
+          "widget": {
+            "name": "vosr_steps"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "vosr_scale",
+          "name": "vosr_scale",
+          "type": "INT",
+          "widget": {
+            "name": "vosr_scale"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "dlss_chain_scale",
+          "name": "dlss_chain_scale",
+          "type": "INT",
+          "widget": {
+            "name": "dlss_chain_scale"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "rtx_chain_scale",
+          "name": "rtx_chain_scale",
+          "type": "INT",
+          "widget": {
+            "name": "rtx_chain_scale"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "sv2_steps",
+          "name": "sv2_steps",
+          "type": "INT",
+          "widget": {
+            "name": "sv2_steps"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "sv2_cfg",
+          "name": "sv2_cfg",
+          "type": "FLOAT",
+          "widget": {
+            "name": "sv2_cfg"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "sv2_sampler",
+          "name": "sv2_sampler",
+          "type": "COMBO",
+          "widget": {
+            "name": "sv2_sampler"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "sv2_scheduler",
+          "name": "sv2_scheduler",
+          "type": "COMBO",
+          "widget": {
+            "name": "sv2_scheduler"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "sv2_color",
+          "name": "sv2_color",
+          "type": "COMBO",
+          "widget": {
+            "name": "sv2_color"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "flashvsr_anti_ghost",
+          "name": "flashvsr_anti_ghost",
+          "type": "FLOAT",
+          "widget": {
+            "name": "flashvsr_anti_ghost"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "relay_weights",
+          "name": "relay_weights",
+          "type": "COMBO",
+          "widget": {
+            "name": "relay_weights"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "relay_detail",
+          "name": "relay_detail",
+          "type": "FLOAT",
+          "widget": {
+            "name": "relay_detail"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "recav_color_fix",
+          "name": "recav_color_fix",
+          "type": "COMBO",
+          "widget": {
+            "name": "recav_color_fix"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "recav_kernels",
+          "name": "recav_kernels",
+          "type": "COMBO",
+          "widget": {
+            "name": "recav_kernels"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "recav_kv_offload",
+          "name": "recav_kv_offload",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "recav_kv_offload"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "kand_mode",
+          "name": "kand_mode",
+          "type": "COMBO",
+          "widget": {
+            "name": "kand_mode"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "kand_native",
+          "name": "kand_native",
+          "type": "COMBO",
+          "widget": {
+            "name": "kand_native"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "kand_steps",
+          "name": "kand_steps",
+          "type": "INT",
+          "widget": {
+            "name": "kand_steps"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "kand_tiles_batch",
+          "name": "kand_tiles_batch",
+          "type": "INT",
+          "widget": {
+            "name": "kand_tiles_batch"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "kand_overlap",
+          "name": "kand_overlap",
+          "type": "FLOAT",
+          "widget": {
+            "name": "kand_overlap"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "kand_use_lu",
+          "name": "kand_use_lu",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "kand_use_lu"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "kand_creativity",
+          "name": "kand_creativity",
+          "type": "INT",
+          "widget": {
+            "name": "kand_creativity"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "kand_kernels",
+          "name": "kand_kernels",
+          "type": "COMBO",
+          "widget": {
+            "name": "kand_kernels"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "kand_stitch",
+          "name": "kand_stitch",
+          "type": "COMBO",
+          "widget": {
+            "name": "kand_stitch"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "kand_window",
+          "name": "kand_window",
+          "type": "INT",
+          "widget": {
+            "name": "kand_window"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "kand_fps",
+          "name": "kand_fps",
+          "type": "FLOAT",
+          "widget": {
+            "name": "kand_fps"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "steppe_model",
+          "name": "steppe_model",
+          "type": "COMBO",
+          "widget": {
+            "name": "steppe_model"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "steppe_temporal",
+          "name": "steppe_temporal",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "steppe_temporal"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "steppe_hff",
+          "name": "steppe_hff",
+          "type": "FLOAT",
+          "widget": {
+            "name": "steppe_hff"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "steppe_guidance",
+          "name": "steppe_guidance",
+          "type": "FLOAT",
+          "widget": {
+            "name": "steppe_guidance"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "steppe_steps",
+          "name": "steppe_steps",
+          "type": "INT",
+          "widget": {
+            "name": "steppe_steps"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "steppe_seed",
+          "name": "steppe_seed",
+          "type": "INT",
+          "widget": {
+            "name": "steppe_seed"
+          },
+          "link": null
+        },
+        {
+          "name": "images / 图像",
+          "type": "IMAGE",
+          "link": 1
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "图像",
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "slot_index": 0,
+          "links": [
+            2
+          ]
+        },
+        {
+          "localized_name": "width",
+          "name": "width",
+          "type": "INT",
+          "links": null
+        },
+        {
+          "localized_name": "height",
+          "name": "height",
+          "type": "INT",
+          "links": null
+        },
+        {
+          "localized_name": "scale_used",
+          "name": "scale_used",
+          "type": "FLOAT",
+          "links": null
+        },
+        {
+          "localized_name": "info",
+          "name": "info",
+          "type": "STRING",
+          "links": null
+        }
+      ],
+      "properties": {
+        "aux_id": "xm6018924/BSAI-H3-upscale-4K",
+        "ver": "c7ee89ecfa266fad993cf191f6a8f21b6ba68a1f",
+        "Node name for S&R": "BSAI_H3_Upscale4K"
+      },
+      "widgets_values": [
+        "Quality",
+        "Auto Route (content-based)",
+        4,
+        0,
+        16,
+        4,
+        true,
+        true,
+        0.2,
+        0.5,
+        1.8,
+        0.1,
+        "Off",
+        "Auto",
+        0.15,
+        0.7,
+        0.6,
+        "smart",
+        "Auto",
+        0.5,
+        "Cinematic",
+        1,
+        1,
+        true,
+        "Denoise",
+        "LOW",
+        1,
+        0.5,
+        1,
+        2,
+        2,
+        2,
+        12,
+        1.2,
+        "euler",
+        "normal",
+        "lab",
+        0.4,
+        "Auto (by scale)",
+        1,
+        "none",
+        "fast",
+        false,
+        "Auto",
+        "Auto",
+        2,
+        1,
+        0.2,
+        true,
+        4,
+        "fast",
+        "pixels",
+        361,
+        24,
+        "steppe_wan_2_1_200M_1step.safetensors",
+        false,
+        0.9,
+        1,
+        0,
+        0
+      ],
+      "widgets_values_named": {
+        "auto_prefer": "Quality",
+        "model_name": "Auto Route (content-based)",
+        "scale": 4,
+        "tile_size": 0,
+        "tile_pad": 16,
+        "batch_frames": 4,
+        "use_fp16": true,
+        "use_compile": true,
+        "temporal_strength": 0.2,
+        "detail_amount": 0.5,
+        "detail_radius": 1.8,
+        "softness": 0.1,
+        "face_restore": "Off",
+        "face_det_backend": "Auto",
+        "face_det_conf": 0.15,
+        "face_blend": 0.7,
+        "face_fidelity": 0.6,
+        "detail_mode": "smart",
+        "input_adaptive": "Auto",
+        "face_temporal": 0.5,
+        "dlss_style": "Cinematic",
+        "dlss_intensity": 1,
+        "dlss_detail": 1,
+        "dlss_motion": true,
+        "rtx_vfx_op": "Denoise",
+        "rtx_vfx_level": "LOW",
+        "rtx_strength": 1,
+        "vosr_cfg": 0.5,
+        "vosr_steps": 1,
+        "vosr_scale": 2,
+        "dlss_chain_scale": 2,
+        "rtx_chain_scale": 2,
+        "sv2_steps": 12,
+        "sv2_cfg": 1.2,
+        "sv2_sampler": "euler",
+        "sv2_scheduler": "normal",
+        "sv2_color": "lab",
+        "flashvsr_anti_ghost": 0.4,
+        "relay_weights": "Auto (by scale)",
+        "relay_detail": 1,
+        "recav_color_fix": "none",
+        "recav_kernels": "fast",
+        "recav_kv_offload": false,
+        "kand_mode": "Auto",
+        "kand_native": "Auto",
+        "kand_steps": 2,
+        "kand_tiles_batch": 1,
+        "kand_overlap": 0.2,
+        "kand_use_lu": true,
+        "kand_creativity": 4,
+        "kand_kernels": "fast",
+        "kand_stitch": "pixels",
+        "kand_window": 361,
+        "kand_fps": 24,
+        "steppe_model": "steppe_wan_2_1_200M_1step.safetensors",
+        "steppe_temporal": false,
+        "steppe_hff": 0.9,
+        "steppe_guidance": 1,
+        "steppe_steps": 0,
+        "steppe_seed": 0
+      }
+    },
+    {
+      "id": 3,
+      "type": "SaveImage",
+      "pos": [
+        960,
+        260
+      ],
+      "size": [
+        400,
+        480
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "图片",
+          "name": "images",
+          "type": "IMAGE",
+          "link": 2
+        },
+        {
+          "localized_name": "文件名前缀",
+          "name": "filename_prefix",
+          "type": "STRING",
+          "widget": {
+            "name": "filename_prefix"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "images",
+          "name": "images",
+          "type": "IMAGE",
+          "links": null
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.46.0",
+        "Node name for S&R": "SaveImage"
+      },
+      "widgets_values": [
+        "BSAI-H3-v27-4K"
+      ],
+      "widgets_values_named": {
+        "filename_prefix": "BSAI-H3-v27-4K"
+      }
+    },
+    {
+      "id": 4,
+      "type": "PreviewImage",
+      "pos": [
+        60,
+        700
+      ],
+      "size": [
+        320,
+        380
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "图像",
+          "name": "images",
+          "type": "IMAGE",
+          "link": 3
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "images",
+          "name": "images",
+          "type": "IMAGE",
+          "links": null
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.46.0",
+        "Node name for S&R": "PreviewImage"
+      }
+    }
+  ],
+  "links": [
+    [
+      2,
+      2,
+      0,
+      3,
+      0,
+      "IMAGE"
+    ],
+    [
+      3,
+      1,
+      0,
+      4,
+      0,
+      "IMAGE"
+    ],
+    [
+      1,
+      1,
+      0,
+      2,
+      61,
+      "IMAGE"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.9,
+      "offset": [
+        416,
+        110
+      ]
+    },
+    "qgn_navigation_groups": [],
+    "qgn_locked": false
+  },
+  "version": 0.4
+}

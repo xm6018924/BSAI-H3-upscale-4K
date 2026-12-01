@@ -1,0 +1,30 @@
+Steppe
+Copyright (c) 2026 TensorForger. Licensed under the MIT License (see LICENSE).
+
+Steppe models operate on the latent space of the Wan 2.1 VAE and were trained on latents produced by it.
+
+Wan 2.1 VAE
+Copyright (c) 2025 Wan Team, Alibaba Group.
+Licensed under the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0
+Source: https://github.com/Wan-Video/Wan2.1, https://huggingface.co/Wan-AI/Wan2.1-T2V-14B
+
+This software contains the per channel latent normalization statistics (latents_mean, latents_std) of the
+Wan 2.1 VAE configuration. It does not contain or redistribute Wan VAE weights or code; the VAE is obtained
+from its original source by the user. No modifications were made to the Wan VAE.
+
+Steppe FLUX.2 models operate on the latent space of the FLUX.2 VAE and were trained on latents produced by it.
+
+FLUX.2 VAE (autoencoder)
+Copyright (c) 2025 Black Forest Labs.
+Licensed under the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0
+Source: https://github.com/black-forest-labs/flux2, https://huggingface.co/black-forest-labs/FLUX.2-dev (ae.safetensors)
+
+The FLUX.2 VAE is licensed separately from the FLUX.2 [dev] model weights (FLUX Non-Commercial License). This
+software does not contain or redistribute FLUX.2 VAE or model weights or code; it works on latents in the 2x2 packed,
+batch norm normalized layout produced by ComfyUI and diffusers. No modifications were made to the FLUX.2 VAE.
+
+Steppe translator models (MiniMax-H3-Image -> FLUX.2) read latents of the MiniMax-H3-Image VAE. This software contains
+no MiniMax-H3-Image weights, code or latent statistics; ComfyUI hands over the H3 latents already normalized. The
+translator models are downloaded from https://huggingface.co/TensorForger/Steppe-H3-to-Flux.2 and are distributed there
+under the MiniMax-H3-Image Community License Agreement
+(https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/main/LICENSE), not under the MIT License of this software.

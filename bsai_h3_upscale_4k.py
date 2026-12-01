@@ -2218,6 +2218,229 @@ def _recavsr_upscale(frames, scale, model_file=None, color_fix="none", seed=42,
     return out.float().clamp(0, 1)
 
 
+# ===========================================================================
+# Steppe 生成式潜空间超分（内置运行时 steppe/，上游 TensorForger/ComfyUI-Steppe，MIT）
+# ---------------------------------------------------------------------------
+# 2x 空间细节生成 + 可选 2x 智能补帧，全部在 Wan 2.1 VAE 潜空间完成：解码即出图，
+# 没有二次采样、不需要提示词。本插件里是“像素进、像素出”——内部自动做
+#   IMAGE -> Wan 2.1 VAE 编码 -> Steppe 潜空间放大(1 步蒸馏) -> VAE 解码 -> IMAGE
+# 权重与其它引擎共用目录（放进去重启即出现在下拉里）：
+#   models/latent_upscale_models/steppe_wan_2_1_200M_1step.safetensors  默认，1 步，424 MB
+#   models/latent_upscale_models/steppe_wan_2_1_20M_1step.safetensors   轻量，39MB，超大图/实时
+#   models/latent_upscale_models/steppe_wan_2_1_200M_base.safetensors   基础模型（多步/CFG，研究用）
+# FLUX.2 系列（steppe_flux_2_*）只放大图像，用内置的 Steppe 潜空间节点 / 译者节点。
+# ===========================================================================
+_STEPPE_CACHE = {}
+_STEPPE_CHUNK_FRAMES = 81      # Wan VAE 4x 时域压缩：4k+1 帧一段，段间 1 帧重叠
+_STEPPE_CHUNK_LATENTS = 21     # 解码分段：21 潜帧 = 81 像素帧，段间 1 潜帧重叠
+
+
+def _steppe_nodes():
+    """内置 Steppe 节点模块（同时提供运行时 API）。"""
+    if "nodes" not in _STEPPE_CACHE:
+        from . import steppe_nodes as _mod
+        _STEPPE_CACHE["nodes"] = _mod
+    return _STEPPE_CACHE["nodes"]
+
+
+def _steppe_model_options():
+    """主节点只列 Wan 2.1 档：像素域走 Wan VAE，FLUX.2 档留给 Steppe 潜空间节点。"""
+    try:
+        names = _steppe_nodes().list_models()
+    except Exception:
+        names = []
+    wan = [n for n in names if "wan" in os.path.basename(n).lower()]
+    wan.sort(key=lambda n: (0 if "200m_1step" in n.lower() else 1, n))
+    return wan or ["steppe_wan_2_1_200M_1step.safetensors"]
+
+
+def _steppe_pick_model(model_name):
+    names = _steppe_nodes().list_models()
+    wan = [n for n in names if "wan" in os.path.basename(n).lower()]
+    if model_name and model_name in wan:
+        return model_name
+    for pref in ("steppe_wan_2_1_200M_1step", "steppe_wan_2_1"):
+        for name in wan:
+            if pref in name:
+                return name
+    if wan:
+        return wan[0]
+    if model_name and model_name in names:
+        return model_name
+    return names[0]
+
+
+def _steppe_load_upscaler(path):
+    """按文件缓存 Steppe 放大模型（bf16 优先，显存里只留一份）。"""
+    key = (path, os.path.getmtime(path))
+    cached = _STEPPE_CACHE.get("upscaler")
+    if cached and cached[0] == key:
+        return cached[1]
+    try:
+        dtype = torch.bfloat16 if model_management.should_use_bf16(
+            model_management.get_torch_device()) else torch.float32
+    except Exception:
+        dtype = torch.bfloat16 if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else torch.float32
+    print(f"[BSAI-H3-upscale] Steppe: loading {os.path.basename(path)} ({str(dtype).split('.')[-1]})", flush=True)
+    upscaler = _steppe_nodes().load_upscaler_file(path, dtype)
+    _STEPPE_CACHE["upscaler"] = (key, upscaler)
+    return upscaler
+
+
+def _steppe_wan_vae():
+    """Steppe 的 Wan 2.1 VAE（编码/解码），模型库里已有 fp32 版本。"""
+    cached = _STEPPE_CACHE.get("vae")
+    if cached is not None:
+        return cached
+    import comfy.sd
+    import comfy.utils
+    candidates = ("wan_2.1_vae_fp32.safetensors", "wan_2.1_vae.safetensors",
+                  "wan_2.1_vae_bf16.safetensors", "Wan2.1_VAE.pth")
+    path = next((p for p in (folder_paths.get_full_path("vae", n) for n in candidates)
+                 if p and os.path.isfile(p)), None)
+    if path is None:
+        raise FileNotFoundError(
+            "Steppe 需要 Wan 2.1 VAE 编解码：请把 wan_2.1_vae_fp32.safetensors 放到 models/vae/。")
+    print(f"[BSAI-H3-upscale] Steppe: loading Wan 2.1 VAE {os.path.basename(path)}", flush=True)
+    vae = comfy.sd.VAE(sd=comfy.utils.load_torch_file(path))
+    vae.throw_exception_if_invalid()
+    _STEPPE_CACHE["vae"] = vae
+    return vae
+
+
+@torch.no_grad()
+def _steppe_encode(vae, frames):
+    """IMAGE [B,H,W,C] -> Wan 2.1 原始潜变量 [1,16,T,h,w]（长片按 81 帧分段，段间重叠 1 帧）。"""
+    total = frames.shape[0]
+    if total <= _STEPPE_CHUNK_FRAMES:
+        return vae.encode(frames)
+    latents = None
+    step = _STEPPE_CHUNK_FRAMES - 1
+    start = 0
+    while start < total:
+        part = frames[start:start + _STEPPE_CHUNK_FRAMES]
+        if part.shape[0] < 5:
+            break
+        lat = vae.encode(part)
+        if latents is None:
+            latents = lat
+        else:
+            latents = torch.cat([latents, lat[:, :, 1:]], dim=2)
+        if start + _STEPPE_CHUNK_FRAMES >= total:
+            break
+        start += step
+    return latents
+
+
+@torch.no_grad()
+def _steppe_decode(vae, latents):
+    """Wan 2.1 原始潜变量 -> IMAGE [T,H,W,C]（长片按 21 潜帧分段，段间重叠 1 潜帧）。"""
+    total = latents.shape[2]
+
+    def decode_part(part):
+        out = vae.decode(part)
+        # comfy 的视频 VAE 解码给出 [B, T, H, W, C]（B 恒为 1），摊平成帧序列
+        return out[0] if out.dim() == 5 else out
+
+    if total <= _STEPPE_CHUNK_LATENTS:
+        return decode_part(latents)
+    pixels = None
+    start = 0
+    while start < total:
+        lo = start - 1 if start > 0 else 0
+        hi = min(total, lo + _STEPPE_CHUNK_LATENTS)
+        out = decode_part(latents[:, :, lo:hi])
+        if start > 0:
+            out = out[1:]
+        pixels = out if pixels is None else torch.cat([pixels, out], dim=0)
+        if hi >= total:
+            break
+        start = hi
+    return pixels
+
+
+def _steppe_upscale(frames, scale=4.0, temporal=False, hff=0.9, guidance=1.0,
+                    steps=0, seed=0, model_name=""):
+    """Steppe 生成式超分（像素进、像素出）。
+
+    frames    : IMAGE [B,H,W,3] float 0..1
+    scale     : 目标倍率；Steppe 原生 2x，4x 走两次串联，非整数倍最后精确缩放
+    temporal  : True = 同时 2x 智能补帧（Wan 2.1 模型支持，帧数 B -> 2B-1）
+    hff       : 细节/锐度目标 0..1（-1 = 让模型自己决定）
+    guidance  : 1 步模型蒸馏引导（1 = 关，2 也可）；基础模型为 CFG
+    steps     : 基础模型采样步数，0 = 模型推荐（1 步模型忽略）
+    seed      : 初始噪声种子
+    returns   : IMAGE [B*2-1 或 B, H*scale, W*scale, 3] 0..1
+    """
+    if frames is None or frames.shape[0] < 1:
+        raise ValueError("Steppe input is empty")
+    nodes = _steppe_nodes()
+    name = _steppe_pick_model(model_name)
+    path = nodes.resolve_model_path(name)
+    upscaler = _steppe_load_upscaler(path)
+    vae = _steppe_wan_vae()
+    device = model_management.get_torch_device()
+    # 模型按需搬到显卡（加载时留在 CPU，424 MB，跑完不主动搬迁以免和 ComfyUI 抢显存）
+    try:
+        if next(upscaler.model.parameters()).device != device:
+            upscaler.model.to(device)
+    except StopIteration:
+        pass
+
+    frames = frames[..., :3].float().clamp(0, 1)
+    in_frames, in_h, in_w = frames.shape[0], frames.shape[1], frames.shape[2]
+    do_temporal = bool(temporal) and in_frames > 1 and bool(upscaler.supports_temporal)
+    if temporal and not do_temporal and in_frames > 1:
+        print("[BSAI-H3-upscale] Steppe: this model upscales spatially only, temporal ignored", flush=True)
+
+    print(f"[BSAI-H3-upscale] Steppe: encode {in_frames} frames {in_w}x{in_h} -> Wan 2.1 latent", flush=True)
+    latents = _steppe_encode(vae, frames)
+    if latents is None:
+        raise RuntimeError("Steppe: VAE encode failed (input too short)")
+    latents = latents.to(device)
+
+    # 2x per pass; 4x 及以上串联两次（上游推荐的 512->1024->2048 路线）
+    try:
+        passes = max(1, min(3, int(math.ceil(math.log2(max(2.0, float(scale)))))))
+    except Exception:
+        passes = 1
+    for index in range(passes):
+        use_temporal = do_temporal and index == 0
+        settings = nodes.UpscaleSettings(
+            spatial=True,
+            temporal=use_temporal,
+            hff=None if float(hff) < 0 else float(hff),
+            guidance=float(guidance),
+            steps=None if int(steps) <= 0 else int(steps),
+            seed=int(seed),
+        )
+        print(f"[BSAI-H3-upscale] Steppe: pass {index + 1}/{passes} "
+              f"(spatial x2{', temporal x2' if use_temporal else ''})", flush=True)
+        latents = upscaler.upscale(latents, settings, device).float()
+        latents = latents.to(model_management.intermediate_device())
+        model_management.soft_empty_cache()
+
+    print("[BSAI-H3-upscale] Steppe: decode latent -> pixels", flush=True)
+    out = _steppe_decode(vae, latents.to(device))
+    if out.is_cuda:
+        out = out.cpu()
+    del latents
+    model_management.soft_empty_cache()
+
+    target_frames = 2 * in_frames - 1 if do_temporal else in_frames
+    if out.shape[0] > target_frames:
+        out = out[:target_frames]
+    target_h = int(round(in_h * float(scale)))
+    target_w = int(round(in_w * float(scale)))
+    target_h += target_h % 2
+    target_w += target_w % 2
+    if out.shape[1] != target_h or out.shape[2] != target_w:
+        out = F.interpolate(out.permute(0, 3, 1, 2), size=(target_h, target_w),
+                            mode="bilinear", align_corners=False)
+        out = out.permute(0, 2, 3, 1).contiguous()
+    return out.float().clamp(0, 1)
+
+
 # KandinskySR 2.0（内置运行时：ImageSR 1 步 / VideoSR 2 步蒸馏）---------------------
 # 运行时代码已内置到本插件的 kandinsky_sr_vendor/（上游 PedroMarinhoDev/ComfyUI-KandinskySR，
 # MIT，含 LICENSE/NOTICE），**不再需要外部节点包 ComfyUI-KandinskySR**：
@@ -3421,6 +3644,7 @@ class BSAI_H3_Upscale4K:
         "FlashVSR-v1.1 (diffusion video SR)": "flashvsr",
         "RelayVSR (one-step Wan VSR)": "relayvsr",
         "ReCaVSR 2.0 (streaming Wan2.2 VSR)": "recavsr",
+        "Steppe 2x (Wan2.1 latent generative SR)": "steppe",
         "KandinskySR 2.0 (auto image/video)": "kandinsky",
         "SeedVR2 7B (diffusion video SR)": "seedvr2",
         "SeedVR2 7B INT8 (native ComfyUI)": "seedvr2_int8",
@@ -3451,6 +3675,7 @@ class BSAI_H3_Upscale4K:
         # VALIDATE_INPUTS and normalized at runtime by _LEGACY_ENGINE.
         models = (list(cls.ENGINE_OPTIONS.keys()) + list(cls.TOPAZ_OPTIONS.keys())
                   + list_available_models())
+        steppe_opts = _steppe_model_options()
         return {
             "required": {
                 "images": ("IMAGE",),
@@ -3596,6 +3821,20 @@ class BSAI_H3_Upscale4K:
                 "kand_stitch": (["pixels", "latent"], {"default": "pixels"}),
                 "kand_window": ("INT", {"default": 361, "min": 17, "max": 505, "step": 8}),
                 "kand_fps": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.01}),
+                # Steppe 生成式潜空间超分专属参数（仅当 model_name 选择 Steppe 时生效）：
+                # 权重：models/latent_upscale_models/steppe_wan_2_1_*.safetensors；
+                # 内部走 Wan 2.1 VAE 编码 -> 1 步蒸馏潜空间放大 -> 解码，像素进像素出。
+                # steppe_model   : 具体档位（200M 1 步默认 / 20M 轻量 / 200M base 多步）；
+                # steppe_temporal: True = 顺带 2x 智能补帧（帧数 B -> 2B-1，Wan 模型支持）；
+                # steppe_hff     : 细节/锐度目标 0..1，-1 = 模型自定；
+                # steppe_guidance: 1 步模型蒸馏引导（1 = 关，2 也可），base 模型为 CFG；
+                # steppe_steps   : base 模型采样步数，0 = 模型推荐（1 步模型忽略）。
+                "steppe_model": (steppe_opts, {"default": steppe_opts[0]}),
+                "steppe_temporal": ("BOOLEAN", {"default": False}),
+                "steppe_hff": ("FLOAT", {"default": 0.9, "min": -1.0, "max": 1.0, "step": 0.01}),
+                "steppe_guidance": ("FLOAT", {"default": 1.0, "min": 1.0, "max": 8.0, "step": 0.1}),
+                "steppe_steps": ("INT", {"default": 0, "min": 0, "max": 200, "step": 1}),
+                "steppe_seed": ("INT", {"default": 0, "min": 0, "max": 0xFFFFFFFFFFFFFFFF}),
             },
         }
 
@@ -3754,6 +3993,23 @@ class BSAI_H3_Upscale4K:
                 color_fix=g("recav_color_fix", "none"),
                 seed=42, kernels=g("recav_kernels", "fast"),
                 kv_offload=bool(g("recav_kv_offload", False)),
+            )
+            eff_scale = float(out.shape[1] / float(images.shape[1]))
+            temporal_strength = 0.0
+            lr_np = None
+        elif _engine == "steppe":
+            # --- Steppe 生成式潜空间超分（内置；像素进像素出，可选 2x 补帧）------
+            # Wan 2.1 VAE 编码 -> 1 步蒸馏潜空间生成细节 -> 解码，无二次采样；
+            # 补帧与细节引擎自带时序一致性，本插件光流时序 pass 跳过；
+            # detail / softness / face_restore 仍可叠加微调（默认建议 detail=0）。
+            out = _steppe_upscale(
+                images, float(scale),
+                temporal=bool(g("steppe_temporal", False)),
+                hff=float(g("steppe_hff", 0.9)),
+                guidance=float(g("steppe_guidance", 1.0)),
+                steps=int(g("steppe_steps", 0)),
+                seed=int(g("steppe_seed", 0)),
+                model_name=str(g("steppe_model", "")),
             )
             eff_scale = float(out.shape[1] / float(images.shape[1]))
             temporal_strength = 0.0
@@ -4243,6 +4499,9 @@ def _scan_latent_models():
         for ext in ("*.safetensors", "*.pth"):
             out.extend(glob.glob(os.path.join(d, ext)))
     names = sorted(os.path.basename(f) for f in out)
+    # Steppe 生成式权重同目录存放（由主节点的 Steppe 引擎 / Steppe 潜空间节点使用），
+    # 不是 3D 卷积潜空间放大器，这里排除，避免出现在 latent 节点的模型下拉里。
+    names = [n for n in names if not n.lower().startswith("steppe")]
     # v1.1: 只列加载器真正支持的权重 —— models/latent_upscale_models/ 同时
     # 放着 pure-3D 卷积、clean 因子化注意力和 LTX-2.5 三种互不兼容的架构。
     return _filter_supported_latent_models(names, dirs)

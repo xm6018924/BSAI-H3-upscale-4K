@@ -475,6 +475,12 @@ The search area is now derived from the live install path: sibling ComfyUI packs
 - **加了什么**：新章节「引擎总览 / Engine Inventory」逐条对照 `ENGINE_OPTIONS`（14 条，含 1 条旧版别名）、`TOPAZ_OPTIONS`（3 条）、`list_available_models()`（内置 3 个 + 目录任意权重，本机 19 个）和 12 个实际派发分支，给出总账：**18 个固定档位 = 12 引擎档 + 3 Topaz 档 + 3 内置经典 SR**，去重后 **9 种独立引擎 + 2 种双引擎串联**，另有 1 个自动路由与 1 个兼容别名；并补了 5 个附带节点（Latent 6 方式 / Face Restore 4 档 / Topaz Face Restore 6 模型 / DLSS5 独立节点 / RelayVSR 批量）的档位计数。
 - **数据口径**：速度与显存只写实测值（ReCaVSR 8 帧 144×256→576×1024 fast 40.5s / exact 290.7s、Kandinsky 图像约 24–30s / 视频 9 帧 136.8s、SeedVR2 fp8 84s / INT8 130s、RelayVSR ~5.2 GB、ReCaVSR ~6.2/10.4 GB、Kandinsky ~13/9 GB），未实测的档位只标速度档位，不编造数字。
 
+### v2.12.5 — 修 4 通道（RGBA）图像输入导致 Kandinsky ImageSR 报 "expected input to have 3 channels"
+- **症状**：报 `RuntimeError: Given groups=1, weight of size [128, 3, 3, 3], expected input[1, 4, 1024, 1024] to have 3 channels, but got 4 channels instead`，栈落在 `_kand_v2_image → kandinsky_sr/image/upscale.py:104 vae_fast.encode → ae.py encode → conv_in`。
+- **根因**：上游送来的 IMAGE 是带 alpha 的四通道 `[B,H,W,4]`（RGBA），ImageSR 用的 FLUX VAE 首层 conv 权重固定 `[128,3,3,3]`；节点此前把张量原样透传，没有做通道归并。
+- **修法**：`_normalize_image_input()` 新增 `_as_rgb_frames()` —— 4 通道丢 alpha 取前 3、单通道复制成 3 通道、3 通道原样返回；若收到末维很大且第二维 ≤4 的 `[B,4,H,W]`（潜空间误当图像），直接抛出可读报错而不是扔进 conv 炸栈。
+- **验证**：1 帧 96×160 RGBA 走图像路线，输出 `(1,192,320,3)`，28.0s PASS；灰度 1 通道正常归并为 3 通道；`[1,4,1024,1024]` 张量被正确识别为潜空间并报错。
+
 ### v2.12.3 — 修 ReCaVSR 2.0 在 Triton 3.5 下编译失败（`Did you forget to add @triton.jit?`）
 - **症状**：`RecaVSR` 选 `kernels = exact` 时报 `triton.compiler.errors.CompilationError ... ValueError('Did you forget to add @triton.jit?')`，指向 `recavsr_vendor/flashdecoder.py` 的 `local_attention` 循环头。原因是 Triton 3.5 不再允许在 jit 循环头里调用 `tl.cdiv` 这类自带语义的 builtin（该表达式在 Python 层求值，拿不到 `_semantic`）。
 - **修法**：把循环上界、行数、窗口上下界全部改在 host 端算成普通 int，作为 `constexpr` 形参传给 kernel（`STEPS` / `ROWS` / `H_LO` / `H_HI` / `W_LO` / `W_HI`），kernel 内改用 `tl.range(0, STEPS)`；同时把窗口偏移和 patch 原点统一成参考实现的 `-wh // 2` 语义（奇数窗口下 Python 取整会让窗口不对称，原 kernel 用的是对称窗口，两者在奇数窗口下结果不一致）。

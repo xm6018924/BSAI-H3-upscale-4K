@@ -3346,6 +3346,30 @@ def _validate_bsai_legacy(input_types):
     return out if out else True
 
 
+def _as_rgb_frames(t):
+    """把 IMAGE 张量裁到 3 通道（[B,H,W,C] 布局）。
+
+    上游偶尔会送来 RGBA（例如带 alpha 的自定义读图节点）：Kandinsky ImageSR 的
+    FLUX VAE 第一层 conv 权重是 [128,3,3,3]，4 通道会直接报
+    "expected input to have 3 channels, but got 4"。灰度单通道则复制成 3 通道。
+    末维明显大于 4（64/1024…）说明不是 HWC 图像，按 LATENT 处理交由上层报错。
+    """
+    if t.dim() == 3:
+        t = t.unsqueeze(0)
+    if t.dim() != 4:
+        return t
+    channels = int(t.shape[-1])
+    if t.shape[-1] > 4 and int(t.shape[1]) <= 4:
+        raise ValueError(
+            "BSAI_H3_Upscale4K: 收到 [B,C,H,W]=%s 的潜空间张量而不是图像，"
+            "请把上游改成输出 IMAGE（[B,H,W,3]）。" % (tuple(t.shape),))
+    if channels == 3:
+        return t
+    if channels == 1:
+        return t.repeat(1, 1, 1, 3)
+    return t[..., :3].contiguous()
+
+
 def _normalize_image_input(value):
     """把上游送来的输入归一成 IMAGE 张量 [B,H,W,3]。
 
@@ -3358,12 +3382,12 @@ def _normalize_image_input(value):
         raise ValueError(
             "BSAI_H3_Upscale4K: images 输入为空。请检查索引开关指向的分支是否已接入。")
     if isinstance(value, torch.Tensor):
-        return value
+        return _as_rgb_frames(value)
     if isinstance(value, dict):
         for key in ("images", "image", "frames", "pixels", "video"):
             probe = value.get(key)
             if isinstance(probe, torch.Tensor):
-                return probe
+                return _as_rgb_frames(probe)
         if any(k in value for k in ("samples", "latent")):
             raise ValueError(
                 "BSAI_H3_Upscale4K: 收到的是潜空间(LATENT)而不是图像——"
@@ -3382,7 +3406,7 @@ def _normalize_image_input(value):
             frames.append(item.unsqueeze(0) if item.dim() == 3 else item)
         if not frames:
             raise ValueError("BSAI_H3_Upscale4K: 图像列表为空。")
-        return torch.cat(frames, dim=0) if len(frames) > 1 else frames[0]
+        return _as_rgb_frames(torch.cat(frames, dim=0) if len(frames) > 1 else frames[0])
     raise ValueError(
         "BSAI_H3_Upscale4K: images 期望 IMAGE 张量，实际收到 %s。" % type(value).__name__)
 

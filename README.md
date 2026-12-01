@@ -54,6 +54,9 @@ One-click upscale of H3 720P videos / low-res images to 4K, with **Real-ESRGAN /
 - **Face restore**: GFPGAN / CodeFormer (YOLOv8-Face detection)
 - **Latent**: H3 Latent 3D Upscaler
 - **Topaz**: commercial engine integration
+- **Inventory (as of 2026-12-01)**: 18 fixed tiers = 12 engine tiers + 3 Topaz tiers + 3 built-in Real-ESRGAN weights; underneath there are 9 distinct engines + 2 dual-engine chains + 1 auto-router, plus unlimited classic-SR weights. Full breakdown: see 「引擎总览 / Engine Inventory」 below
+
+**18 fixed tiers, 9 underlying engines** — the main node's `model_name` exposes 12 engine tiers (2 of them dual-engine chains), `Topaz` exposes 3 generative tiers, and classic SR exposes 3 built-in weights plus anything you drop into `upscale_models/`. On top of that, 5 nodes ship latent upscale (6 methods), face restore (4 modes), Topaz face restore (6 models), a standalone DLSS 5 entry point and RelayVSR folder batch processing.
 
 ## 新一代三大视频超分引擎 / RelayVSR · ReCaVSR 2.0 · KandinskySR 2.0
 
@@ -162,6 +165,89 @@ Deselection rule of thumb: throughput → RelayVSR; motion fidelity → ReCaVSR 
 | 主要缺点 | 关键帧插值会让快动作变软；只有 2x/4x（其它倍率靠 bicubic 补）；只管视频 | 最慢、显存最吃；文本条件固定不可控；建议 ≥16 GB 空闲显存 | 运行时随插件自带（`kandinsky_sr_vendor/`，MIT），不用再装外部包；但 x2/x4 放大器两个文件都要在；分窗交界处细节短暂变软；单帧视频会被判成图像（可用 `kand_mode = 视频` 强制） |
 
 选型口诀：要吞吐 → RelayVSR；要运动保真 → ReCaVSR 2.0；要静帧/4K 生成式细节 → KandinskySR 2.0。
+
+## 引擎总览 / Engine Inventory
+
+> 盘点日期 2026-12-01，逐条对照 `ENGINE_OPTIONS` / `TOPAZ_OPTIONS` / `list_available_models()` 与实际派发分支核实。
+
+**一句话结论**：主节点共 **18 个固定档位** = 12 个引擎档 + 3 个 Topaz 档 + 3 个内置经典 SR 权重；12 个引擎档去重后是 **9 种独立引擎** + **2 种双引擎串联**，另有 1 个自动路由（按内容选档，不单独算引擎）和 1 个旧版兼容别名。经典 SR 档是开放的，`upscale_models/` 放什么就能选什么。
+
+### 1. 主节点：12 个可选引擎档（`model_name`）
+
+| 档位 | 底层引擎 | 输入 | 速度档 | 显存峰值 | 最适合 | 关键取舍 |
+|---|---|---|---|---|---|---|
+| FlashVSR-v1.1 | FlashVSR 稀疏注意力扩散 | 视频（多帧） | 慢 | ~16 GB（DiT + TCDecoder） | 低清实拍通用放大，生成细节足 | 倍率取整只能用 2x/3x/4x；有运动时需 `anti_ghost` 压鬼影 |
+| RelayVSR | 1 步蒸馏 Wan + Flash 解码器 | 视频 | **最快** | ~5.2 GB | 批量出片、快速预览、慢动作/静态素材 | 只吃 2x/4x（其它倍率 bicubic 补）；快动作会变软 |
+| ReCaVSR 2.0 | 流式 Wan2.2（滚动 KV） | 视频 | **最慢**（8 帧 144×256→576×1024：fast 40.5s / exact 290.7s） | ~6.2 GB INT8 / ~10.4 GB bf16（另加 KV，可 offload） | 快速运动、体育/舞蹈、长镜头成片 | 文本条件固定；建议 ≥16 GB 空闲显存 |
+| KandinskySR 2.0 | ImageSR 1 步 / VideoSR 2 步蒸馏 π-Flow | 图像 + 视频（自动分流） | 中快（图像 160×96 ×2 约 24–30s；视频 9 帧 128×128→256×256 136.8s） | ~13 GB 视频 / ~9 GB 图像 | 静帧 + 4K 生成式细节，1080P 走 2.25x 直上 4K | 单帧视频会被判成图像（`kand_mode = 视频` 可强制）；x2/x4 放大器两个文件都要在 |
+| SeedVR2 7B | SeedVR2 官方 fp8 链 | 图像 + 视频 | 中（507×524→1048×1014 实测 84s） | 官方 fp8 量级 | **质量优先默认首选** | 依赖 ComfyUI 原生 SeedVR2 链与 VAE 路径 |
+| SeedVR2 7B INT8 | ComfyUI 原生 INT8 量化链 | 图像 + 视频 | 中偏慢（同尺寸 8 步 130s） | 低于 fp8 | 显存紧张、要压峰值 | w4a4 量化在眼唇高频区有损，节点会自动提到 16 步 / cfg 1.5 补偿 |
+| NVIDIA RTX Video Super Res | RTX VSR（GPU 固定功能） | 图像 + 视频 | 极快 | 很低 | 干净素材大批量、实时预览 | 只重建不生成细节；需 RTX 卡 |
+| NVIDIA RTX VSR - Denoise/Deblur (VFX) | nvvfx DENOISE_* / DEBLUR_* | 视频 | 极快 | 很低 | 噪点、运动模糊素材的前置清理 | 同分辨率清理，`scale>1` 时自动接 RTX ULTRA 放大 |
+| DLSS 5 | DLSS SR + Neural Rendering（NGX 18） | 图像 + 视频 | 极快 | 很低 | 需要时序稳定的视频、RTX 原生观感 | 需 `video2dlssnr.exe` + 3 个 DLL；输出上限 7680，超限自动分块 |
+| VOSR 2.0 | VOSR DiT（CVPR 2026） | 图像 + 逐帧视频 | 慢 | 高（大图 OOM 风险，短边 >1024 自动 latent tile） | 模糊救图、海报文字复原 | 非方形帧会被补成正方形；大图走 tile 路径 |
+| VOSR 2.0 + DLSS 5 | 两级串联 | 图像 | 慢 + 极快 | 高 | 一次性追求最佳静帧 | 两步串联，耗时叠加 |
+| VOSR 2.0 + RTX | 两级串联（视频推荐） | 视频 | 慢 + 极快 | 高 | 视频成片、兼顾细节与稳定 | 同上，第二级走 RTX 更省时 |
+
+**1 个自动路由**：`Auto Route (content-based)` 不算引擎——用 YOLO 抽样检测人脸 + 分辨率探测，按 `auto_prefer` 五档（Quality / Speed / Portrait / Anime / UHD）从上面 12 个里挑，决策写进 info 输出。
+**1 个兼容别名**：`KandinskySR 2.0 (2-step video SR)` 指向同一个 kandinsky 引擎，只为旧工作流能直接打开。
+
+### 2. Topaz 档：3 个
+
+| 档位 | 输入 | 显存 | 最适合 | 注意 |
+|---|---|---|---|---|
+| Topaz Starlight 2.6 | 视频 | ≤ `max_gpu_mem`（默认 22 GB） | 商业级成片观感 | 需 Topaz Engine 运行时与授权 |
+| Topaz Astra | 视频（≥9 帧） | 同上 | 更激进的细节重建 | Astra HQ / Sharp / Fast 是该族的子档，只在 Face Restore 节点暴露 |
+| Topaz Wonder 3.5 | 图像（逐帧） | 同上 | 老照片、单帧补细节 | 视频逐帧跑，最慢 |
+
+### 3. 经典 SR 档：内置 3 个 + 目录任意权重
+
+| 权重 | 结构 | 倍率 | 定位 |
+|---|---|---|---|
+| `RealESRGAN_x4plus.pth` | RRDB | 4x | 实拍/真人首选 |
+| `RealESRGAN_x4plus_anime_6B.pth` | RRDB（6 块） | 4x | 动漫/风格化，快 |
+| `realesr-general-x4v3.pth` | SRVGG compact | 4x | 通用默认，体积最小 |
+
+不止这 3 个：`models/upscale_models/` 里的 `.pth/.safetensors/.pt` 全部自动列出，RRDB / SRVGG 自动识别，识别不了走 spandrel 兜底（DAT / OmniSR / RealPLKSR / SwinIR / HAT 等）。本机当前该目录有 **19 个**可用权重（含 1x/2x/3x/4x 各档）。速度最快、几乎不占显存，但**不生成细节**，只做重建。
+
+### 4. 另外 5 个节点附带的能力（不属于上面 18 档）
+
+| 节点 | 可选档位 |
+|---|---|
+| `BSAI H3 upscale 4K Latent` | 6 种 latent 放大方式：learned-3d（3D 卷积潜空间 SR 网络）+ nearest-exact / bilinear / area / bicubic / bislerp |
+| `BSAI H3 Face Restore` | 4 档：Off / GFPGANv1.4 / CodeFormer / Small-Face (CodeFormer)，检测后端 Auto / NPU Offload / GPU1 |
+| `BSAI Topaz Engine Face Restore` | 6 个 Topaz 模型：Starlight 2.6 / Astra / Astra HQ / Astra Sharp / Astra Fast / Wonder 3.5 |
+| `BSAI H3 DLSS 5 Upscale` | 独立 DLSS 节点，3 style（Cinematic / Default / Natural）× 4 preset |
+| `RelayVSR 批量超分` | 文件夹批处理，识别 8 种视频扩展名（mp4/mov/mkv/webm/avi/flv/ts/m4v） |
+
+### 5. 选型口诀（按目标）
+
+- 只要快、素材干净 → **RTX VSR** / 经典 **Real-ESRGAN**
+- 批量视频吞吐 → **RelayVSR**
+- 快速运动、长镜头成片 → **ReCaVSR 2.0**（`recav_kernels = fast`，别用 exact）
+- 静帧 + 4K 生成式细节 → **KandinskySR 2.0**
+- 一句"质量优先"不想调参 → **SeedVR2 7B**（fp8 优先，INT8 自动提步数）
+- 海报文字 / 糊图救回 → **VOSR 2.0**（+ DLSS 5）
+- 商业成片观感且有授权 → **Topaz Starlight 2.6**
+
+### 6. English quick table
+
+| Tier | Underlying engine | Input | Speed | VRAM peak | Best for |
+|---|---|---|---|---|---|
+| FlashVSR-v1.1 | FlashVSR (sparse-attention diffusion) | video | slow | ~16 GB | generic low-quality live-action |
+| RelayVSR | 1-step distilled Wan + Flash decoder | video | fastest | ~5.2 GB | throughput, previews, slow motion |
+| ReCaVSR 2.0 | streaming Wan2.2, rolling KV | video | slowest | ~6.2 GB INT8 / ~10.4 GB bf16 | fast motion, sports, long takes |
+| KandinskySR 2.0 | ImageSR 1-step / VideoSR 2-step | image + video (auto) | medium-fast | ~13 GB video / ~9 GB image | stills + 4K generative detail |
+| SeedVR2 7B | SeedVR2 official fp8 | image + video | medium | fp8 class | default "quality first" |
+| SeedVR2 7B INT8 | ComfyUI native INT8 | image + video | medium-slow | lower | tight VRAM |
+| NVIDIA RTX Video Super Res | RTX VSR | image + video | very fast | very low | clean footage, batch, preview |
+| NVIDIA RTX VSR - Denoise/Deblur (VFX) | nvvfx DENOISE/DEBLUR | video | very fast | very low | noisy / motion-blurred input |
+| DLSS 5 | DLSS SR + Neural Rendering | image + video | very fast | very low | temporally stable RTX look |
+| VOSR 2.0 | VOSR DiT | image + per-frame video | slow | high | blur→clear, poster text |
+| VOSR 2.0 + DLSS 5 | two-stage | image | slow + very fast | high | best single still |
+| VOSR 2.0 + RTX | two-stage | video | slow + very fast | high | video finals |
+
+Roll-up: **18 fixed tiers = 12 engine tiers + 3 Topaz tiers + 3 built-in Real-ESRGAN weights**, i.e. **9 distinct engines + 2 dual-engine chains** underneath, plus the auto-router (not an engine) and unlimited classic-SR weights. Measurements above are from this machine (RTX 5090 Laptop ~23.9 GB, torch 2.11 + cu130); unmeasured tiers are marked by class, not by invented numbers.
 
 ## Key Parameters (main node)
 
@@ -383,6 +469,11 @@ The search area is now derived from the live install path: sibling ComfyUI packs
 ---
 
 ## 📝 更新日志
+
+### 2026-12-01 文档盘点 — 新增「引擎总览 / Engine Inventory」全量清单（纯文档，无代码改动）
+- **为什么加**：引擎一路加到 FlashVSR / RelayVSR / ReCaVSR / KandinskySR / SeedVR2(fp8+INT8) / RTX VSR / RTX VFX / DLSS 5 / VOSR 2.0 / 两组串联 / Topaz 3 档之后，下拉框已经很长，但没有一处能一眼看清"到底有多少种、彼此怎么选"。
+- **加了什么**：新章节「引擎总览 / Engine Inventory」逐条对照 `ENGINE_OPTIONS`（14 条，含 1 条旧版别名）、`TOPAZ_OPTIONS`（3 条）、`list_available_models()`（内置 3 个 + 目录任意权重，本机 19 个）和 12 个实际派发分支，给出总账：**18 个固定档位 = 12 引擎档 + 3 Topaz 档 + 3 内置经典 SR**，去重后 **9 种独立引擎 + 2 种双引擎串联**，另有 1 个自动路由与 1 个兼容别名；并补了 5 个附带节点（Latent 6 方式 / Face Restore 4 档 / Topaz Face Restore 6 模型 / DLSS5 独立节点 / RelayVSR 批量）的档位计数。
+- **数据口径**：速度与显存只写实测值（ReCaVSR 8 帧 144×256→576×1024 fast 40.5s / exact 290.7s、Kandinsky 图像约 24–30s / 视频 9 帧 136.8s、SeedVR2 fp8 84s / INT8 130s、RelayVSR ~5.2 GB、ReCaVSR ~6.2/10.4 GB、Kandinsky ~13/9 GB），未实测的档位只标速度档位，不编造数字。
 
 ### v2.12.3 — 修 ReCaVSR 2.0 在 Triton 3.5 下编译失败（`Did you forget to add @triton.jit?`）
 - **症状**：`RecaVSR` 选 `kernels = exact` 时报 `triton.compiler.errors.CompilationError ... ValueError('Did you forget to add @triton.jit?')`，指向 `recavsr_vendor/flashdecoder.py` 的 `local_attention` 循环头。原因是 Triton 3.5 不再允许在 jit 循环头里调用 `tl.cdiv` 这类自带语义的 builtin（该表达式在 Python 层求值，拿不到 `_semantic`）。

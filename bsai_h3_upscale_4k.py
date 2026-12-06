@@ -2126,6 +2126,155 @@ def _relay_load_vae(flash_path):
     return vae
 
 
+# ---------------------------------------------------------------------------
+# RelayVSR Flash 解码分段（内存/显存友好，数值等价）
+# ---------------------------------------------------------------------------
+# Flash 解码器本身就是逐帧流式的：关键帧每 15 帧开一个窗口，而且
+# **每个窗口的 history 都在窗口开头重新初始化**（model_vsr.RelayFlash.decode
+# 里 history = [None] * depth 写在窗口循环内部）。所以按窗口边界切段解码，
+# 和整段一次解码的结果完全一致——不是近似，也不是分块拼接。
+#
+# 整段一次 decode 的实际代价（288f @ 1920x1088 -> 3840x2176 实测）：
+#   1) comfy 的 VAE.decode 先按 (1,3,T,H,W) fp32 预分配整段输出 = 28.8 GB；
+#   2) 返回后 .movedim(1,-1) 是非连续视图，节点里再 reshape 又要复制一份 = 28.8 GB；
+#      两者叠加 57.6 GB，加上输入帧 7.2 GB 直接越过 63.5 GB 物理内存 -> 页面文件抖动；
+#   3) 期间只要一次分配/显存失败，VAE.decode 就回退 tiled —— Flash 解码器不支持 tiled
+#      （它必须要 lq_images），这条回退注定失败并把批次卡死在 soft_empty_cache 里。
+#
+# 分段以后：每段单独解码、单独落盘到最终缓冲，峰值只剩「最终缓冲 + 一段临时」，
+# 且每段形状完全一致，CUDA 分配器稳定复用同一批 block，不会累积碎片。
+_RELAY_DECODE_SEG_WINDOWS = 4       # 每段窗口数（1 窗口 = 15 像素帧）
+_RELAY_DECODE_SEG_MAX_FRAMES = 64   # 单段像素帧上限，超了就继续缩段
+
+
+def _relay_decode_seg_windows():
+    """每段窗口数：环境变量 BSAI_RELAYVSR_DECODE_WINDOWS 可覆盖，非法值忽略。"""
+    raw = os.environ.get("BSAI_RELAYVSR_DECODE_WINDOWS", "").strip()
+    if raw:
+        try:
+            val = int(raw)
+            if val > 0:
+                return val
+        except Exception:
+            print(f"[BSAI-H3-upscale] RelayVSR: 忽略非法 BSAI_RELAYVSR_DECODE_WINDOWS={raw!r}", flush=True)
+    return _RELAY_DECODE_SEG_WINDOWS
+
+
+@torch.no_grad()
+def _relayvsr_decode_seg(vae, x_seg, lq_seg, detail, tmp):
+    """解码一个分段，结果写进 tmp（(b,3,n,H,W) 的 CPU 缓冲）。
+
+    这里刻意和 comfy.sd.VAE.decode 的 chunked IO 分支走同一套动作：
+    锁设备 -> 暂停 malloc graph 载模型 -> 直接把分帧结果写进预分配缓冲。
+    区别只是每次只喂若干个关键帧窗口，峰值内存随段长线性下降。
+    """
+    fsm = vae.first_stage_model
+    xd = x_seg.to(device=vae.device, dtype=vae.vae_dtype)
+    memory_used = vae.memory_used_decode(x_seg.shape, vae.vae_dtype)
+    with model_management.cuda_device_context(vae.device):
+        try:
+            import comfy.model_prefetch as _model_prefetch
+            pauser = _model_prefetch.pause_malloc_graph()
+        except Exception:
+            pauser = contextlib.nullcontext()
+        with pauser:
+            model_management.load_models_gpu([vae.patcher], memory_required=memory_used,
+                                             force_full_load=vae.disable_offload)
+        fsm.decode(xd, lq_images=lq_seg, output_buffer=tmp, detail=float(detail))
+
+
+@torch.no_grad()
+def _relayvsr_decode_flash(vae, latent, frames, detail=1.0, seg_windows=None):
+    """RelayVSR Flash 解码（按关键帧窗口分段，结果与整段解码一致）。
+
+    latent : [1, C, K, h, w]，K = len(relay_keyframes(frames.shape[0]))
+    frames : IMAGE [B,H,W,3] 低清像素帧
+    detail : Flash 解码细节强度
+    返回   : [B, H*native, W*native, 3] 的连续 CPU 张量（等价于 vae.decode 再 movedim）
+    """
+    def plain():
+        # 老路径：整段一次解码（形状、顺序与本函数一致）
+        dec = vae.decode(latent, vae_options={"lq_images": frames, "detail": float(detail)})
+        return dec.reshape(-1, *dec.shape[-3:])
+
+    fsm = getattr(vae, "first_stage_model", None)
+    if fsm is None or not hasattr(fsm, "decode_output_shape") or not hasattr(fsm, "decode"):
+        return plain()
+
+    from comfy.ldm.wan.model_vsr import relay_keyframes
+
+    total = int(frames.shape[0])
+    keyframes = relay_keyframes(total)
+    windows = len(keyframes) - 1
+    if windows <= 1 or total < 3:
+        return plain()
+
+    seg_w = int(seg_windows or _relay_decode_seg_windows())
+    seg_w = max(1, min(seg_w, windows))
+    while seg_w > 1 and (keyframes[seg_w] - keyframes[0] + 1) > _RELAY_DECODE_SEG_MAX_FRAMES:
+        seg_w -= 1
+
+    out_dtype = vae.vae_output_dtype()
+    out_dev = getattr(vae, "output_device", torch.device("cpu"))
+    frames_total = keyframes[-1] + 1
+    pixels = None
+
+    queue = [(w, min(w + seg_w, windows)) for w in range(0, windows, seg_w)]
+    n_plan = len(queue)
+    print(f"[BSAI-H3-upscale] RelayVSR flash decode 分段: {total}f -> {n_plan} 段 "
+          f"({seg_w} 窗口/段, 关键帧每 {keyframes[1] - keyframes[0]}f)", flush=True)
+
+    t_all = time.time()
+    seg_i = 0
+    while queue:
+        k_lo, k_hi = queue.pop(0)
+        f_lo, f_hi = keyframes[k_lo], keyframes[k_hi]
+        n_seg_frames = f_hi - f_lo + 1
+        x_seg = latent[:, :, k_lo:k_hi + 1]
+        lq_seg = frames[f_lo:f_hi + 1]
+
+        shape = fsm.decode_output_shape(x_seg.shape, lq_images=lq_seg)
+        if pixels is None:
+            # 最终缓冲一次分配：NHWC 连续，后面 reshape 成 IMAGE 是视图，不再复制
+            pixels = torch.empty((shape[0], frames_total, shape[3], shape[4], 3),
+                                 dtype=out_dtype, device=out_dev)
+        tmp = torch.empty((shape[0], 3, n_seg_frames, shape[3], shape[4]),
+                          dtype=out_dtype, device=out_dev)
+
+        t0 = time.time()
+        if torch.cuda.is_available():
+            torch.cuda.reset_peak_memory_stats()
+        try:
+            _relayvsr_decode_seg(vae, x_seg, lq_seg, detail, tmp)
+        except Exception as e:
+            del tmp
+            if (k_hi - k_lo) > 1:
+                mid = (k_lo + k_hi) // 2
+                queue.insert(0, (mid, k_hi))
+                queue.insert(0, (k_lo, mid))
+                print(f"[BSAI-H3-upscale] RelayVSR 分段 {k_lo}-{k_hi} 失败({type(e).__name__}: {e})，"
+                      f"二分为 {k_lo}-{mid} / {mid}-{k_hi} 重试", flush=True)
+                # 不在这里调 soft_empty_cache：显存刚 OOM 时这一步最容易把进程卡死
+                # （老路径就是死在它上面）。下一段要的块更小，分配器自己会复用。
+                continue
+            raise
+
+        # 段首那一帧在上一段里是按「上一窗口的末帧」算的，这里重算的值不同：
+        # 丢掉重算版，保留原来的，保证接缝和整段解码一模一样。
+        drop = 0 if f_lo == 0 else 1
+        pixels[:, f_lo + drop:f_hi + 1].copy_(tmp.movedim(1, -1)[:, drop:])
+        del tmp
+
+        seg_i += 1
+        peak = torch.cuda.max_memory_allocated() / (1024 ** 3) if torch.cuda.is_available() else 0.0
+        print(f"[BSAI-H3-upscale] RelayVSR flash decode 段 {seg_i}/{n_plan}+: "
+              f"帧 {f_lo}-{f_hi} ({n_seg_frames}f) {time.time() - t0:.1f}s | 峰值显存 {peak:.1f}GB", flush=True)
+
+    print(f"[BSAI-H3-upscale] RelayVSR flash decode 分段完成: {seg_i} 段 / "
+          f"{time.time() - t_all:.1f}s", flush=True)
+    return pixels.reshape(-1, *pixels.shape[-3:])
+
+
 def _relayvsr_upscale(frames, scale, weights="Auto (by scale)", detail=1.0):
     """RelayVSR 一步蒸馏 Wan VSR：关键帧主干 + Flash 逐帧解码（像素进、像素出）。
 
@@ -2167,8 +2316,10 @@ def _relayvsr_upscale(frames, scale, weights="Auto (by scale)", detail=1.0):
         )
         print(f"[BSAI-H3-upscale] RelayVSR keyframe pass done in {time.time() - t0:.1f}s", flush=True)
         t1 = time.time()
-        decoded = vae.decode(sampled, vae_options={"lq_images": frames, "detail": float(detail)})
-    out = decoded.reshape(-1, *decoded.shape[-3:]).detach().float().cpu()
+        # 分段解码（关键帧窗口边界切段，数值与整段解码一致；峰值内存随段长下降）
+        out = _relayvsr_decode_flash(vae, sampled, frames, detail)
+        del sampled
+    out = out.detach().float().cpu()
     print(f"[BSAI-H3-upscale] RelayVSR flash decode done in {time.time() - t1:.1f}s -> {out.shape[2]}x{out.shape[1]}", flush=True)
 
     target_scale = float(scale)

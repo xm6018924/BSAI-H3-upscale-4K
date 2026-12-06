@@ -646,6 +646,26 @@ The search area is now derived from the live install path: sibling ComfyUI packs
 
 ## 📝 更新日志
 
+### v2.13.5 — RelayVSR Flash 解码改分段（内存峰值腰斩 + OOM 不再一条道走到黑）/ Segmented Flash decode
+
+**中文**
+- **分段解码**：`_relayvsr_upscale` 里的 Flash 解码不再一次喂整条片，改成按关键帧窗口（每 15 帧一个）切段，默认 4 窗口/段、单段上限 64 帧，逐段解完直接写进最终缓冲。
+- **为什么可以这样切**：`RelayFlash.decode` 的 `history` 是**每个窗口开头重新初始化**的，窗口之间本来就互不依赖，所以按窗口边界切段在数值上和整段解码完全一致（不是近似拼接）。段首那一帧会被重算，代码里显式丢弃重算版、保留上一窗口的版本，接缝帧不会变。
+- **真正省下的是内存而不是显存**：实测发现解码本来就是逐帧流式的，单帧显存峰值跟段长无关；爆的是内存——`VAE.decode` 先按整段预分配 `(1,3,T,H,W)` fp32（288f@4K = 28.8 GB），返回后 `.movedim(1,-1)` 是非连续视图、节点里再 `reshape` 又复制一份 28.8 GB，合计 57.6 GB，加上输入帧 7.2 GB 直接越过 63.5 GB 物理内存（本机页面文件峰值确实打到过 65.7 GB）。改完后只有「最终缓冲 28.8 GB + 一段临时 4.6 GB」，且最终缓冲直接是 NHWC 连续布局，`reshape` 是视图不再复制。
+- **OOM 兜底**：某一段真的爆了显存，会自动二分窗口重试（4→2→1），不会再走 ComfyUI 那条 tiled 回退——Flash 解码器必须带 `lq_images`，tiled 路径注定失败，老代码就是死在那之后的 `soft_empty_cache` 上。
+- **日志**：每段打印帧区间、耗时、`max_memory_allocated` 峰值，出了问题一眼能看出是哪一段、涨到多少。
+- **可调**：环境变量 `BSAI_RELAYVSR_DECODE_WINDOWS=2` 可以把段再切细（越多段内存越低，段间无额外代价）。
+- **验证**：`tools/self_test_relayvsr_decode_seg.py` 用仿真解码器跑 34 组用例（帧数 3~288 × 段长 1/2/4/100，含 OOM 二分与无 `decode_output_shape` 兜底），全部逐元素相等；`tools/self_test_relayvsr_decode_real.py` 用真实 `relayvsr_flash_vae_x2_fp32.safetensors` 在 192×320 / 46 帧上跑整段 vs 分段，`max|Δ| = 0`，接缝帧 0/15/30/45 全部一致。
+
+**English**
+- **Segmented decode**: the Flash decode inside `_relayvsr_upscale` no longer takes the whole clip in one call — it is now cut at keyframe-window boundaries (one window per 15 frames), default 4 windows per segment and a 64-frame cap, each segment written straight into the final buffer.
+- **Why that is exact**: `RelayFlash.decode` re-initialises `history` at the start of every window, so windows are already independent — cutting at window boundaries is numerically identical to the full decode, not an approximation. The first frame of a segment is recomputed with a different conditioning pair, so it is explicitly discarded and the previous window's version is kept; seam frames do not change.
+- **The saving is RAM, not VRAM**: measurement showed the decode is already frame-streaming, so the per-frame VRAM peak is independent of segment length. What blew up was memory — `VAE.decode` preallocates `(1,3,T,H,W)` fp32 for the whole clip (28.8 GB at 288f/4K), then `.movedim(1,-1)` yields a non-contiguous view and the node's `reshape` copies another 28.8 GB: 57.6 GB, plus 7.2 GB of input frames, over the 63.5 GB of physical RAM (the machine's pagefile peak did hit 65.7 GB). Now it is "final buffer 28.8 GB + one segment 4.6 GB", and the final buffer is NHWC-contiguous so the `reshape` is a view.
+- **OOM handling**: if a segment does run out of VRAM it is retried with its window count halved (4→2→1) instead of falling into ComfyUI's tiled fallback, which cannot work for this decoder (it requires `lq_images`) — the old code hung in the `soft_empty_cache` that followed.
+- **Logging**: every segment prints its frame range, duration and `max_memory_allocated` peak.
+- **Tuning**: `BSAI_RELAYVSR_DECODE_WINDOWS=2` cuts segments finer (more segments, lower peak, no per-segment overhead).
+- **Verification**: `tools/self_test_relayvsr_decode_seg.py` runs 34 cases on a simulated decoder (3–288 frames × segment 1/2/4/100, plus OOM bisection and the no-`decode_output_shape` fallback), all element-wise identical; `tools/self_test_relayvsr_decode_real.py` runs the real `relayvsr_flash_vae_x2_fp32.safetensors` at 192×320 / 46 frames full-vs-segmented, `max|Δ| = 0`, seam frames 0/15/30/45 identical.
+
 ### v2.13.4 — 导入/输出目录改成按钮点选（资源管理器原生对话框）/ Folder fields get Explorer-style picker buttons
 
 **中文**

@@ -28,6 +28,7 @@ One-click upscale of H3 720P videos / low-res images to 4K, with **Real-ESRGAN /
   - `无损流合并 (-c copy)` — lossless stream copy, no re-encode; requires identical encode params across clips;
   - `统一重编码 (Re-encode)` — libx264/yuv420p/crf19 + AAC re-encode, tolerates mixed frame-rate/source params (not lossless);
   - `Off` — save clips individually, no merge.
+- **Folder picker buttons**: `input_folder` and `output_folder` each have a `📁 选择导入目录` / `📁 选择输出目录` button right below the field — click it and the native Explorer-style folder dialog opens **on the machine running ComfyUI**; the chosen absolute path is written straight back into the field, so long paths no longer need to be typed or pasted. The button calls `POST /bsai/folder-picker` (backend: `powershell.exe` + shell32 `IFileOpenDialog` with `FOS_PICKFOLDERS`, self-contained C# interop, no extra dependency); requests from non-loopback addresses are rejected with 403, so a `--listen` server never pops dialogs on the host for remote clients. Typing/pasting a path manually still works exactly as before.
 - Output naming: `<原名>_RelayVSR_x<scale>.mp4`; merged file: `merged_RelayVSR_x<scale>.mp4`.
 
 **中文**
@@ -39,6 +40,7 @@ One-click upscale of H3 720P videos / low-res images to 4K, with **Real-ESRGAN /
   - `无损流合并 (-c copy)`：不重编码直拼，要求各片编码参数一致；
   - `统一重编码 (Re-encode)`：libx264/yuv420p/crf19 + AAC 重编码，兼容混帧率/混参数素材（非无损）；
   - `Off`：逐片保存，不合并。
+- **目录选择按钮**：`input_folder` / `output_folder` 字段下方各有一个 `📁 选择导入目录` / `📁 选择输出目录` 按钮，点一下就在**运行 ComfyUI 的本机**弹出资源管理器同款文件夹选择框，选完把绝对路径直接回填到该行，长路径不用再手敲或粘贴。按钮走后端 `POST /bsai/folder-picker`（实现：`powershell.exe` + shell32 `IFileOpenDialog` 的 `FOS_PICKFOLDERS`，C# 互操作内嵌在脚本里，不加任何依赖）；非本机来源的请求直接 403，所以 `--listen` 后远程连进来也不会在主机上弹框。手填/粘贴路径照旧可用。
 - 成片命名：`<原名>_RelayVSR_x<scale>.mp4`；合并文件：`merged_RelayVSR_x<scale>.mp4`。
 
 ## Engines
@@ -643,6 +645,24 @@ The search area is now derived from the live install path: sibling ComfyUI packs
 ---
 
 ## 📝 更新日志
+
+### v2.13.4 — 导入/输出目录改成按钮点选（资源管理器原生对话框）/ Folder fields get Explorer-style picker buttons
+
+**中文**
+- **新按钮**：`BSAI_RelayVSR_BatchUpscale` 的 `input_folder` / `output_folder` 下面各多一行 `📁 选择导入目录` / `📁 选择输出目录`，点一下在本机弹出资源管理器同款文件夹选择框，选完把绝对路径回填进上面的字段；手填/粘贴路径照旧可用。
+- **后端**：新增 `folder_picker_api.py`，挂 `POST /bsai/folder-picker`（另有 `GET /bsai/folder-picker/ping` 自检）。实现走 `powershell.exe -NoProfile -STA -File` 跑一段内嵌 C# 互操作，调 shell32 的 `IFileOpenDialog` + `FOS_PICKFOLDERS`（Win7+ 系统组件，不装任何东西）；结果写临时 JSON 再由 Python 读回，绕开中文路径在控制台代码页上的乱码。请求用 `asyncio.to_thread` 让出事件循环，弹框期间不卡 ComfyUI。
+- **兜底**：COM 互操作若在某些机器上出问题，脚本会自动退到 WinForms 的 `FolderBrowserDialog`（样式旧些，但一定能弹）；两条路都失败才返回错误给前端提示。
+- **安全**：只认 127.0.0.1 / ::1 来源，`--listen` 后被局域网访问时按钮直接 403 —— 不给远程开本机对话框；同一时刻只允许一个选择框。
+- **不破坏存档**：按钮是 `serialize:false` 的 widget（前端序列化与 `configure` 都跳过它），`widgets_values` 仍是 17 位，v2.13.3 的示例工作流和以前的存档读进来不会错位。
+- **验证**：`tools/verify_folder_picker.mjs` 用无头 Chrome + CDP 跑真实前端——加载示例工作流后控件数 17→19、槽位仍 17、导入/输出按钮位置正确、回填生效、取消与接口报错都不改值、存档→重载按钮不重复且路径不丢。
+
+**English**
+- **New buttons**: `input_folder` and `output_folder` on `BSAI_RelayVSR_BatchUpscale` each get a `📁 选择导入目录` / `📁 选择输出目录` row underneath; clicking it opens the native Explorer-style folder dialog on the host and writes the absolute path back into the field. Typing or pasting a path still works.
+- **Backend**: new `folder_picker_api.py` exposing `POST /bsai/folder-picker` (plus `GET /bsai/folder-picker/ping` for self-check). It runs `powershell.exe -NoProfile -STA -File` on an embedded C# interop block that drives shell32 `IFileOpenDialog` with `FOS_PICKFOLDERS` (a stock Windows component, nothing to install), writes the result to a temp JSON file and reads it back in Python — no console-codepage mangling of Chinese paths. The request yields via `asyncio.to_thread`, so the dialog never blocks ComfyUI.
+- **Fallback**: if the COM interop fails on some machine, the script falls back to the WinForms `FolderBrowserDialog` (older look, always pops); only when both fail does the frontend get an error toast.
+- **Safety**: only loopback origins are accepted — behind `--listen`, remote clients get a 403 instead of a dialog on the host; one dialog at a time.
+- **Archive-safe**: the buttons are `serialize:false` widgets (skipped by both the serialiser and `configure`), so `widgets_values` stays at 17 slots and existing workflows keep loading without shifting.
+- **Verification**: `tools/verify_folder_picker.mjs` drives a real frontend over headless Chrome + CDP — 17→19 widgets with 17 slots, buttons in the right rows, path write-back works, cancel and HTTP errors leave the value untouched, and save→reload neither duplicates the buttons nor drops the path.
 
 ### v2.13.3 — 其余示例工作流一并重排到 60 参数位 / Remaining sample workflows rebuilt for the 60-slot layout
 

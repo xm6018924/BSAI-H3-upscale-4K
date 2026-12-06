@@ -29,7 +29,18 @@ except Exception as _steppe_error:  # pragma: no cover - 显卡/依赖异常时�
     print(f"[BSAI-H3-upscale-4K] Steppe nodes unavailable: {_steppe_error}")
 
 # 前端扩展: web/bsai_upscale_legacy_migrate.js (旧工作流 widget 顺序迁移)
+#           web/bsai_engine_panel.js (按引擎显隐参数)
+#           web/bsai_folder_picker.js (input_folder / output_folder 目录选择按钮)
 WEB_DIRECTORY = "./web"
+
+# 目录选择按钮的后端路由: POST /bsai/folder-picker -> 本机资源管理器文件夹对话框
+try:
+    from .folder_picker_api import register_routes as _register_folder_picker_routes
+
+    _FOLDER_PICKER_ROUTES = _register_folder_picker_routes()
+except Exception as _picker_error:  # pragma: no cover - 路由挂载失败不影响出图
+    _FOLDER_PICKER_ROUTES = False
+    print(f"[BSAI-H3-upscale-4K] folder picker API unavailable: {_picker_error}")
 
 # Register bundled example workflows into ComfyUI's Workflow menu.
 _WORKFLOWS_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "workflows")

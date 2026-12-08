@@ -294,18 +294,13 @@ def _is_local(request):
     return str(remote).startswith("127.")
 
 
-def register_routes():
-    """挂到 ComfyUI 的 aiohttp 路由上。返回 True 表示挂载成功。"""
-    if web is None:
+def _mount_routes(server_instance):
+    """在给定 PromptServer 实例上注册目录选择路由。"""
+    if web is None or server_instance is None:
         return False
-    try:
-        from server import PromptServer
-    except Exception:
+    routes = getattr(server_instance, "routes", None)
+    if routes is None:
         return False
-    instance = getattr(PromptServer, "instance", None)
-    if instance is None:
-        return False
-    routes = instance.routes
 
     @routes.get("/bsai/folder-picker/ping")
     async def _bsai_pick_ping(request):
@@ -343,6 +338,73 @@ def register_routes():
         return web.json_response(result)
 
     return True
+
+
+def register_routes():
+    """挂到 ComfyUI 的 aiohttp 路由上。返回 True 表示挂载成功。
+
+    兼容两种宿主时序:
+      1. 插件在 PromptServer 构造之后加载(常规): 直接用 PromptServer.instance;
+      2. 插件在构造之前被导入/预热(此时 instance 尚未创建): 先把挂载函数登记
+         到 instance.__class__ 上, 并包裹 PromptServer.__init__, 等实例创建
+         完成后立即回补挂载, 避免路由被静默漏掉。
+    """
+    if web is None:
+        return False
+    try:
+        from server import PromptServer
+    except Exception:
+        return False
+
+    instance = getattr(PromptServer, "instance", None)
+    if instance is not None:
+        return _mount_routes(instance)
+
+    # 实例还没建好: 登记延迟挂载, 并在 __init__ 末尾(即 instance 已赋值、
+    # self.routes 已创建)时自动触发。
+    late = getattr(PromptServer, "_BSAI_PICKER_LATE", None)
+    if late is None:
+        late = []
+        PromptServer._BSAI_PICKER_LATE = late
+        _wrap_init(PromptServer)
+    if _mount_routes not in late:
+        late.append(_mount_routes)
+    return False
+
+
+def ensure_late_routes():
+    """实例已存在时, 立即回补延迟登记的路由(插件晚于宿主加载的兜底)。"""
+    try:
+        from server import PromptServer
+    except Exception:
+        return
+    instance = getattr(PromptServer, "instance", None)
+    if instance is None:
+        return
+    late = getattr(PromptServer, "_BSAI_PICKER_LATE", None) or []
+    for mount in list(late):
+        try:
+            mount(instance)
+        except Exception:
+            pass
+    PromptServer._BSAI_PICKER_LATE = []
+
+
+def _wrap_init(PromptServer):
+    """包裹 PromptServer.__init__: 构造完成后回补延迟登记的路由。"""
+    original_init = PromptServer.__init__
+
+    def _patched_init(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        late = getattr(PromptServer, "_BSAI_PICKER_LATE", None) or []
+        for mount in list(late):
+            try:
+                mount(self)
+            except Exception:
+                pass
+        PromptServer._BSAI_PICKER_LATE = []
+
+    PromptServer.__init__ = _patched_init
 
 
 if __name__ == "__main__":  # 手工自检: python folder_picker_api.py

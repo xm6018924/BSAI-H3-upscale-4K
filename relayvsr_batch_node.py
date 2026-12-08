@@ -172,9 +172,87 @@ def _concat_list_file(paths, dst):
     return list_txt
 
 
+def _probe_media(path, ffmpeg_exe):
+    """用 ffmpeg -i 解析主/音频流的编码、帧率、采样率、声道、时长。
+
+    返回 dict: {has_video, has_audio, v_fps, v_codec, a_codec, a_sr, a_ch, duration}。
+    解析失败的字段留空, 调用方按缺省处理。
+    """
+    info = {"has_video": False, "has_audio": False, "v_fps": "", "v_codec": "",
+            "a_codec": "", "a_sr": "", "a_ch": "", "duration": ""}
+    try:
+        proc = subprocess.run([ffmpeg_exe, "-i", path], capture_output=True,
+                              text=True, timeout=60)
+        text = (proc.stderr or "") + (proc.stdout or "")
+    except Exception:
+        return info
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("Duration:"):
+            info["duration"] = line.split("Duration:", 1)[1].split(",", 1)[0].strip()
+        elif "Video:" in line:
+            info["has_video"] = True
+            info["v_codec"] = line.split("Video:", 1)[1].strip()
+            m = re.search(r"(\d+(?:\.\d+)?)\s*fps", line)
+            if m:
+                info["v_fps"] = m.group(1)
+        elif "Audio:" in line:
+            info["has_audio"] = True
+            info["a_codec"] = line.split("Audio:", 1)[1].strip()
+            m = re.search(r"(\d+)\s*Hz", line)
+            if m:
+                info["a_sr"] = m.group(1)
+            m = re.search(r"(stereo|mono|(\d+)\s*channels)", line)
+            if m:
+                info["a_ch"] = m.group(1)
+    return info
+
+
+def _classify_clips(paths, ffmpeg_exe):
+    """把输入清单拆成 纯视频片 / 带音频片, 并汇总音视频参数是否一致。
+
+    纯视频片(无音频流)在 concat 时无法与带音频片混拼, 需单独走一路;
+    返回 (video_only, with_audio, ref_video, ref_audio, mismatches)。
+    """
+    video_only, with_audio = [], []
+    ref_video, ref_audio = None, None
+    mismatches = []
+    for p in paths:
+        meta = _probe_media(p, ffmpeg_exe)
+        if meta["has_audio"]:
+            with_audio.append((p, meta))
+            if ref_audio is None:
+                ref_audio = meta
+            elif (meta["a_sr"] != ref_audio["a_sr"] or meta["a_ch"] != ref_audio["a_ch"]):
+                mismatches.append(f"{os.path.basename(p)} 音频参数不一致({meta['a_sr']}Hz/{meta['a_ch']})")
+        else:
+            video_only.append((p, meta))
+        if meta["has_video"]:
+            if ref_video is None:
+                ref_video = meta
+            elif meta["v_fps"] and ref_video["v_fps"] and meta["v_fps"] != ref_video["v_fps"]:
+                mismatches.append(f"{os.path.basename(p)} 帧率不一致({meta['v_fps']}fps, 基准 {ref_video['v_fps']}fps)")
+    return video_only, with_audio, ref_video, ref_audio, mismatches
+
+
 def _concat_videos(paths, dst, ffmpeg_exe):
-    """ffmpeg concat demuxer 无损流合并(-c copy), 不重编码。"""
-    list_txt = _concat_list_file(paths, dst)
+    """ffmpeg concat demuxer 无损流合并(-c copy), 不重编码。
+
+    先探测每片流构成: 纯视频片与带音频片分开拼, 避免一路里音流时有时无;
+    -c copy 要求同路编码/帧率/采样率一致, 不一致时交由上层回退重编码。
+    """
+    video_only, with_audio, ref_video, ref_audio, mismatches = _classify_clips(paths, ffmpeg_exe)
+    if mismatches:
+        raise RuntimeError("素材编码/帧率/音频参数不一致, 无法 -c copy 直拼: " + "; ".join(mismatches[:5]))
+
+    # 纯视频片一路; 带音频片一路。两路都存在时用 filter 叠加, 否则直拼一路。
+    if video_only and with_audio:
+        # 两路流构成不同, -c copy 混拼会丢音/错音, 这里直接让上层回退重编码。
+        raise RuntimeError("输入目录同时含「有音频」和「无音频」两种片, -c copy 无法对齐, 请改用统一重编码, 或先补齐音频。")
+
+    group = with_audio or video_only
+    group_paths = [p for p, _ in group]
+    list_txt = _concat_list_file(group_paths, dst)
     try:
         cmd = [ffmpeg_exe, "-y", "-f", "concat", "-safe", "0",
                "-i", list_txt, "-c", "copy", dst]
@@ -191,21 +269,49 @@ def _concat_videos(paths, dst, ffmpeg_exe):
 
 def _concat_videos_reencode(paths, dst, ffmpeg_exe):
     """concat demuxer + 统一重编码(libx264/yuv420p/crf19 + aac),
-    兼容混帧率/混参数素材; 非无损, 重新压缩。"""
-    list_txt = _concat_list_file(paths, dst)
-    try:
-        cmd = [ffmpeg_exe, "-y", "-f", "concat", "-safe", "0", "-i", list_txt,
-               "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "19",
-               "-preset", "medium", "-c:a", "aac", "-b:a", "192k",
-               "-movflags", "+faststart", dst]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60 * 60 * 4)
-        if proc.returncode != 0:
-            raise RuntimeError(proc.stderr.strip()[-800:])
-    finally:
-        try:
-            os.remove(list_txt)
-        except Exception:
-            pass
+    兼容混帧率/混参数素材; 非无损, 重新压缩。
+
+    用 concat filter 而非 concat demuxer: 逐片重采样到统一 fps/采样率/声道,
+    时间轴连续, 避免 -c copy 直拼时音频帧时间基错位导致的音画不同步。
+    """
+    video_only, with_audio, ref_video, ref_audio, _ = _classify_clips(paths, ffmpeg_exe)
+    group = with_audio or video_only
+    if not group:
+        raise RuntimeError("没有可合并的视频片。")
+    fps = ref_video["v_fps"] or "24"
+    sr = ref_audio["a_sr"] or "44100" if with_audio else None
+    channels = ref_audio["a_ch"] or "stereo" if with_audio else None
+
+    cmd = [ffmpeg_exe, "-y"]
+    for p, _ in group:
+        cmd += ["-i", p]
+    n = len(group)
+    # 每路先统一 fps / 采样率 / 声道, 再 concat
+    vf_parts, af_parts = [], []
+    for idx in range(n):
+        vf_parts.append(f"[{idx}:v]fps={fps},setpts=PTS-STARTPTS[v{idx}]")
+        if with_audio:
+            af_parts.append(f"[{idx}:a]aresample={sr},aformat=channel_layouts={channels},asetpts=PTS-STARTPTS[a{idx}]")
+    vf_chain = ";".join(vf_parts)
+    v_concat = "".join(f"[v{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=0[vout]"
+    filter_parts = [vf_chain, v_concat]
+    out_map = ["-map", "[vout]"]
+    if with_audio:
+        af_chain = ";".join(af_parts)
+        a_concat = "".join(f"[a{i}]" for i in range(n)) + f"concat=n={n}:v=0:a=1[aout]"
+        filter_parts += [af_chain, a_concat]
+        out_map += ["-map", "[aout]"]
+    filter_complex = ";".join(filter_parts)
+
+    cmd += ["-filter_complex", filter_complex] + out_map
+    cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "19",
+            "-preset", "medium"]
+    if with_audio:
+        cmd += ["-c:a", "aac", "-b:a", "192k", "-ar", sr]
+    cmd += ["-movflags", "+faststart", dst]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60 * 60 * 4)
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip()[-1200:])
     return dst
 
 
@@ -288,6 +394,8 @@ class BSAI_RelayVSR_BatchUpscale:
                 "merge_mode": (["无损流合并 (-c copy)", "统一重编码 (Re-encode)", "Off"],
                                 {"default": "无损流合并 (-c copy)",
                                  "tooltip": "合并档: 无损流合并=不重编码直拼(要求各片编码一致); 统一重编码=libx264/aac 重编码统一编码参数, 兼容混帧率素材; Off=逐片保存不合并。"}),
+                "passthrough_only": ("BOOLEAN", {"default": False,
+                                 "tooltip": "仅无损合并(直通): 跳过 RelayVSR 超分与单片重编码, 不加载 VSR 模型, 源视频按目录顺序 ffmpeg -c copy 直拼; 合并档非 Off 时只输出一个合并成片, 不落地单片; 开启时上方超分/编码参数不生效。"}),
             },
         }
 
@@ -299,7 +407,8 @@ class BSAI_RelayVSR_BatchUpscale:
     DESCRIPTION = (
         "RelayVSR 批量超分: 输入文件夹 N 个视频逐个走 "
         "VHS_LoadVideo -> BSAI_H3_Upscale4K(RelayVSR) -> VHS_VideoCombine, "
-        "成品写入自定义输出文件夹; 单文件失败不中断整批。"
+        "成品写入自定义输出文件夹; 单文件失败不中断整批。 "
+        "勾选 passthrough_only 后跳过超分与重编码, 仅按目录顺序 ffmpeg -c copy 无损拼接。"
     )
 
     def run_batch(self, input_folder, output_folder, scale=2.0,
@@ -307,7 +416,8 @@ class BSAI_RelayVSR_BatchUpscale:
                   detail_amount=0.5, detail_radius=1.8, softness=0.1,
                   temporal_strength=0.2, face_restore="Off",
                   tile_size=0, batch_frames=4, use_compile=True, crf=19,
-                  skip_existing=True, keep_audio=True, merge_mode="无损流合并 (-c copy)"):
+                  skip_existing=True, keep_audio=True, merge_mode="无损流合并 (-c copy)",
+                  passthrough_only=False):
         in_dir = _resolve_dir(input_folder, "input")
         out_dir = _resolve_dir(output_folder, "output")
         if not in_dir:
@@ -329,15 +439,38 @@ class BSAI_RelayVSR_BatchUpscale:
         if not files:
             raise RuntimeError(f"BSAI RelayVSR Batch: 文件夹内没有视频: {in_dir}")
 
+        # 去重: VHS 同一片会同时落 无音频片(xxx.mp4) 和 带音频片(xxx-audio.mp4)。
+        # 两者视频流相同, 若都进合并清单会被 concat 拼成两遍画面/音频时间戳错位。
+        # 规则: 同主干名(去掉 -audio 后缀)同时存在时, 只保留带音频的那一份。
+        def _stem_key(name):
+            base = os.path.splitext(os.path.basename(name))[0]
+            return re.sub(r"-audio(_\d+)?$", "", base).lower()
+
+        by_key = {}
+        for p in files:
+            by_key.setdefault(_stem_key(p), []).append(p)
+        deduped = []
+        for group in by_key.values():
+            with_audio = [p for p in group if re.search(r"-audio", os.path.basename(p), re.I)]
+            deduped.append(with_audio[0] if with_audio else group[0])
+        files = sorted(deduped, key=lambda p: os.path.basename(p).lower())
+        if len(files) != len(by_key):
+            print(f"[RelayVSR Batch] 已去除无音频重复片: 识别 {len(by_key)} 组, 实际参与合并 {len(files)} 片。")
+
+        done, skipped, failed = [], [], []
+        done_paths = []
+        t0 = time.time()
+
+        if passthrough_only:
+            return self._run_passthrough(files, out_dir, scale, merge_mode,
+                                        skip_existing, done, skipped, failed,
+                                        done_paths, t0)
+
         upscaler_cls = _get_upscaler_class()
         loader_cls, combine_cls = _get_vhs_classes()
         upscaler = upscaler_cls()
         loader = loader_cls()
         combiner = combine_cls()
-
-        done, skipped, failed = [], [], []
-        done_paths = []
-        t0 = time.time()
 
         for i, src in enumerate(files, 1):
             stem = os.path.splitext(os.path.basename(src))[0]
@@ -446,6 +579,105 @@ class BSAI_RelayVSR_BatchUpscale:
         elapsed = time.time() - t0
         report = (
             f"RelayVSR Batch 完成: 成功 {len(done)} / 跳过 {len(skipped)} / "
+            f"失败 {len(failed)}, 用时 {elapsed/60:.1f} 分钟, 输出目录 {out_dir}"
+        )
+        if merged_path:
+            report += f"\n合并成片: {merged_path}"
+        if merge_note:
+            report += f"\n合并说明: {merge_note}"
+        if failed:
+            report += "\n失败清单:\n" + "\n".join(failed)
+        print(f"[RelayVSR Batch] {report}")
+        if not done and failed:
+            raise RuntimeError("BSAI RelayVSR Batch: 全部失败:\n" + "\n".join(failed))
+        return (report,)
+
+    def _run_passthrough(self, files, out_dir, scale, merge_mode,
+                         skip_existing, done, skipped, failed, done_paths, t0):
+        """仅无损合并直通: 不加载 VSR 模型、不读帧、单片不重编码。
+
+        合并档 != Off 时: 只输出一个最终合并成片, 不落地任何单片副本;
+        合并档 == Off 时: 才把源文件原样拷贝到输出目录(保留原扩展名)。
+        """
+        keep_singles = merge_mode == "Off"
+        mode_desc = "仅输出合并成片(不留单片)" if not keep_singles else "逐片原样拷贝, 不合并"
+        print(f"[RelayVSR Batch] 直通模式: 跳过超分与重编码, 按目录顺序无损拼接, 共 {len(files)} 片 ({mode_desc})。")
+
+        merged_path = None
+        merge_note = ""
+
+        if keep_singles:
+            # Off: 逐片原样拷贝, 不做合并。
+            for i, src in enumerate(files, 1):
+                stem = os.path.splitext(os.path.basename(src))[0]
+                ext = os.path.splitext(src)[1] or ".mp4"
+                dst = os.path.join(out_dir, f"{stem}_passthrough{ext}")
+                if skip_existing and os.path.exists(dst):
+                    skipped.append(os.path.basename(dst))
+                    print(f"[RelayVSR Batch] ({i}/{len(files)}) 已存在, 跳过: {dst}")
+                    continue
+                try:
+                    shutil.copy2(src, dst)
+                    done.append(os.path.basename(dst))
+                    done_paths.append(dst)
+                    print(f"[RelayVSR Batch] ({i}/{len(files)}) 原样拷贝: {os.path.basename(dst)}")
+                except Exception as e:
+                    failed.append(f"{os.path.basename(src)}: {e}")
+                    print(f"[RelayVSR Batch] ({i}/{len(files)}) 拷贝失败, 继续下一个: {e}")
+                    traceback.print_exc()
+        else:
+            # 合并档: 直接拿源文件清单走 ffmpeg concat, 不在输出目录落单片。
+            if len(files) == 1:
+                # 单片无可拼: 原样拷贝为唯一成片。
+                src = files[0]
+                stem = os.path.splitext(os.path.basename(src))[0]
+                ext = os.path.splitext(src)[1] or ".mp4"
+                dst = os.path.join(out_dir, f"{stem}_passthrough{ext}")
+                try:
+                    shutil.copy2(src, dst)
+                    done.append(os.path.basename(dst))
+                    merged_path = dst
+                    merge_note = "仅 1 片, 成片即单片(未额外合并)。"
+                    print(f"[RelayVSR Batch] {merge_note} -> {dst}")
+                except Exception as e:
+                    failed.append(f"{os.path.basename(src)}: {e}")
+                    traceback.print_exc()
+            else:
+                ffmpeg_exe = _find_ffmpeg()
+                if not ffmpeg_exe:
+                    merge_note = "未找到 ffmpeg, 无法合并(未落地单片)。"
+                    failed.append("未找到 ffmpeg, 合并中止。")
+                else:
+                    merged_path = os.path.join(
+                        out_dir, f"merged_passthrough_x{float(scale):g}.mp4")
+                    use_reencode = merge_mode.startswith("统一重编码")
+                    try:
+                        if use_reencode:
+                            _concat_videos_reencode(files, merged_path, ffmpeg_exe)
+                            merge_note = "已统一重编码合并(libx264/aac, 时间轴对齐)。"
+                        else:
+                            try:
+                                _concat_videos(files, merged_path, ffmpeg_exe)
+                                merge_note = "已无损流合并(-c copy, 不重编码)。"
+                            except Exception as copy_err:
+                                # 直拼条件不满足(混流/混帧率/混音频参数)时自动回退重编码,
+                                # 保证音画同步, 而不是丢音或错音硬拼。
+                                print(f"[RelayVSR Batch] -c copy 不可用, 回退重编码: {copy_err}")
+                                _concat_videos_reencode(files, merged_path, ffmpeg_exe)
+                                merge_note = f"直拼不可用, 已回退统一重编码(libx264/aac): {copy_err}"
+                        done.append(os.path.basename(merged_path))
+                        done_paths.append(merged_path)
+                        print(f"[RelayVSR Batch] {merge_note} -> {merged_path}")
+                    except Exception as e:
+                        merge_note = f"合并失败: {e}"
+                        merged_path = None
+                        failed.append(f"合并失败: {e}")
+                        print(f"[RelayVSR Batch] {merge_note}")
+                        traceback.print_exc()
+
+        elapsed = time.time() - t0
+        report = (
+            f"RelayVSR Batch [直通无损] 完成: 成功 {len(done)} / 跳过 {len(skipped)} / "
             f"失败 {len(failed)}, 用时 {elapsed/60:.1f} 分钟, 输出目录 {out_dir}"
         )
         if merged_path:

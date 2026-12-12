@@ -150,23 +150,50 @@ def _npu_detect_faces_batch(frames, det_conf=0.35):
         return None  # 返回 None 表示失败，调用方应回退到 GPU1
 
 
-# ==== BSAI 插件协同 SDK：加载即自动注册（失败不拖垮插件） ====
+# ==== BSAI 插件协同 SDK：可选依赖（未安装 BSAI-ComfyUI-Orchestrator 时静默跳过） ====
+# 说明：本块只做"装了编排插件就注册能力"的可选挂接。没装时降级为空实现：
+# 不 print、不抛错、不影响节点逻辑；采样/推理仍走原路径（空租约 ok=True）。
 # 说明：本文件为多引擎分发（flashvsr/topaz/dlss/rrdb + 子进程 + 多条 return），
 # 安全插入 allocate 需重构分发方法，按最小安全原则仅 register（HUD 可见 h3_upscale 能力）。
+class _BSAIOrchNullLease:  # 未装编排插件时的空租约：ok=True 视为已获租约，永不阻塞
+    ok = True
+    reason = "orchestrator not installed"
+
+    def release(self, *_a, **_k):
+        return None
+
+
+class _BSAIOrchNull:  # 空编排客户端：保持各调用点 BSAIOrch.allocate(...) 原样可用
+    @staticmethod
+    def allocate(*_a, **_k):
+        return _BSAIOrchNullLease()
+
+
+_bsai_orch_present = False
 try:
     import sys as _bsai_sys, os as _bsai_os
     _BSAI_ORCH_DIR = _bsai_os.path.join(
         _bsai_os.path.dirname(_bsai_os.path.abspath(__file__)),
         "..", "BSAI-ComfyUI-Orchestrator")
-    if _bsai_os.path.isdir(_BSAI_ORCH_DIR) and _BSAI_ORCH_DIR not in _bsai_sys.path:
-        _bsai_sys.path.insert(0, _BSAI_ORCH_DIR)
-    from bsai_orch_client import BSAIOrch  # noqa: E402
-    BSAIOrch.register(
-        name="BSAI-H3-upscale-4K",
-        kind="h3_upscale",
-        hardware=["cuda"],
-    )
-except Exception as _bsai_e:  # 注册失败不得拖垮插件
+    _bsai_orch_present = _bsai_os.path.isfile(
+        _bsai_os.path.join(_BSAI_ORCH_DIR, "bsai_orch_client.py"))
+    if _bsai_orch_present:
+        if _BSAI_ORCH_DIR not in _bsai_sys.path:
+            _bsai_sys.path.insert(0, _BSAI_ORCH_DIR)
+        from bsai_orch_client import BSAIOrch  # noqa: E402
+        BSAIOrch.register(
+            name="BSAI-H3-upscale-4K",
+            kind="h3_upscale",
+            hardware=["cuda"],
+        )
+    else:
+        BSAIOrch = _BSAIOrchNull
+except ImportError as _bsai_e:  # 装了但自身依赖缺失：降级，仅装了的机器才提示
+    BSAIOrch = _BSAIOrchNull
+    if _bsai_orch_present:
+        print(f"[BSAI SDK] BSAI-H3-upscale-4K 依赖缺失(降级运行): {_bsai_e}")
+except Exception as _bsai_e:  # 注册本身异常：提示但不影响插件
+    BSAIOrch = _BSAIOrchNull
     print(f"[BSAI SDK] BSAI-H3-upscale-4K registration failed (ignored): {_bsai_e}")
 # ==== BSAI SDK 块结束 ====
 
